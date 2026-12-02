@@ -4,9 +4,10 @@
 // ("connected", "closed"), which the extension's loop drains. A newer
 // client replaces the one before (as VS Code's does).
 //
-// Bytes: Quirk's strings count characters and `+` stops at a zero byte,
-// so what's read is kept as hex text (encoding.hex is byte-exact) and a
-// frame is sent as its header (one hex.decode) then its text.
+// Bytes: a String's length, indexing and codes() count characters (UTF-8
+// decoded), so what's read is kept as hex text (encoding.hex is
+// byte-exact); a frame is sent as hex.decode(its header) + its text.
+// Needs Quirk 7.93.0 (bitwise operators).
 use sys
 use crypto
 use encoding.hex
@@ -220,20 +221,20 @@ define parse_frame(buf: String) -> List {
     if n < 2 { return [] }
     b0 := _byte(buf, 0)
     b1 := _byte(buf, 1)
-    size := b1 % 128
+    size := b1 & 0x7f
     pos := 2
     if size == 126 {
         if n < 4 { return [] }
-        size = _byte(buf, 2) * 256 + _byte(buf, 3)
+        size = _byte(buf, 2) << 8 | _byte(buf, 3)
         pos = 4
     } elif size == 127 {
         if n < 10 { return [] }
         size = 0
-        for i: Int in 2..10 { size = size * 256 + _byte(buf, i) }
+        for i: Int in 2..10 { size = size << 8 | _byte(buf, i) }
         pos = 10
     }
     mask := []
-    if b1 >= 128 {
+    if b1 & 0x80 != 0 {
         if n < pos + 4 { return [] }
         for i: Int in 0..4 { mask.append(_byte(buf, pos + i)) }
         pos = pos + 4
@@ -241,22 +242,20 @@ define parse_frame(buf: String) -> List {
     if n < pos + size { return [] }
     payload := buf.substring(pos * 2, (pos + size) * 2)
     if mask.length() > 0 { payload = unmask(payload, mask) }
-    return [b0 >= 128, b0 % 16, payload, (pos + size) * 2]
+    return [b0 & 0x80 != 0, b0 & 0x0f, payload, (pos + size) * 2]
 }
 
 --- `payload` (hex) XORed with the 4-byte `mask`, as hex. ---
 define unmask(payload: String, mask: List) -> String {
-    tables := []
-    for m in mask { tables.append(_xor_table(Int(m))) }
     names := _hex_names()
     out := []
     codes := payload.codes()
     n := Int(codes.length() / 2)
     i := 0
     while i < n {
-        v := _digit(Int(codes[i * 2])) * 16 + _digit(Int(codes[i * 2 + 1]))
-        t: List = tables[i % 4]
-        out.append(names[Int(t[v])])
+        v := _digit(Int(codes[i * 2])) << 4 | _digit(Int(codes[i * 2 + 1]))
+        m: Int = mask[i & 3]
+        out.append(names[v ^ m])
         i = i + 1
     }
     return "".join(out)
@@ -265,10 +264,7 @@ define unmask(payload: String, mask: List) -> String {
 --- A frame's bytes for `text` (opcode "1" text, "a" pong...; not masked, as a server's are), sent. ---
 define _send_frame(c: Socket, opcode: String, text: String) -> Bool {
     size := Int(hex.encode(text).length() / 2)
-    head := "8" + opcode + frame_length(size)
-    if c.send(hex.decode(head)) < 0 { return false }
-    if size > 0 and c.send(text) < 0 { return false }
-    return true
+    return c.send(hex.decode("8" + opcode + frame_length(size)) + text) >= 0
 }
 
 --- A frame header's length bytes (hex) for `size` payload bytes. ---
@@ -288,7 +284,7 @@ define _send_close(c: Socket) -> void {
 // A port in 10000-65535 (math.random isn't seeded: the same every run).
 define _random_port() -> Int {
     v := 0
-    for c in crypto.random_hex(4).codes() { v = (v * 16 + _digit(Int(c))) % 1000003 }
+    for c in crypto.random_hex(4).codes() { v = v << 4 | _digit(Int(c)) }
     return 10000 + v % 55536
 }
 
@@ -299,18 +295,14 @@ define _digit(code: Int) -> Int {
 }
 
 define _byte(buf: String, i: Int) -> Int {
-    return _digit(buf.code(i * 2)) * 16 + _digit(buf.code(i * 2 + 1))
+    return _digit(buf.code(i * 2)) << 4 | _digit(buf.code(i * 2 + 1))
 }
 
 // `v` as `count` bytes of hex, big-endian.
 define _hex_of(v: Int, count: Int) -> String {
     names := _hex_names()
     out := ""
-    n := v
-    for k: Int in 0..count {
-        out = String(names[n % 256]) + out
-        n = Int(n / 256)
-    }
+    for k: Int in 0..count { out = String(names[(v >> (8 * k)) & 0xff]) + out }
     return out
 }
 
@@ -320,28 +312,7 @@ _NAMES := []
 define _hex_names() -> List {
     if _NAMES.length() == 0 {
         digits := "0123456789abcdef"
-        for i: Int in 0..256 { _NAMES.append(digits.substring(Int(i / 16), Int(i / 16) + 1) + digits.substring(i % 16, i % 16 + 1)) }
+        for i: Int in 0..256 { _NAMES.append(digits.substring(i >> 4, (i >> 4) + 1) + digits.substring(i & 15, (i & 15) + 1)) }
     }
     return _NAMES
-}
-
-// x XOR m for every byte x.
-define _xor_table(m: Int) -> List {
-    out := []
-    for x: Int in 0..256 { out.append(_xor(x, m)) }
-    return out
-}
-
-define _xor(a: Int, b: Int) -> Int {
-    r := 0
-    bit := 1
-    x := a
-    y := b
-    while x > 0 or y > 0 {
-        if x % 2 != y % 2 { r = r + bit }
-        x = Int(x / 2)
-        y = Int(y / 2)
-        bit = bit * 2
-    }
-    return r
 }
