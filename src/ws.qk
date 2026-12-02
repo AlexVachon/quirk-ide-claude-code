@@ -4,10 +4,9 @@
 // ("connected", "closed"), which the extension's loop drains. A newer
 // client replaces the one before (as VS Code's does).
 //
-// Bytes: a String's length, indexing and codes() count characters (UTF-8
-// decoded), so what's read is kept as hex text (encoding.hex is
-// byte-exact); a frame is sent as hex.decode(its header) + its text.
-// Needs Quirk 7.93.0 (bitwise operators).
+// Frames are read and built as Bytes (a String's length and indexing count
+// characters, not bytes); a socket's recv / send carry them as Strings
+// (`chunk.bytes()`, `frame.decode()`). Needs Quirk 7.94.0.
 use sys
 use crypto
 use encoding.hex
@@ -66,7 +65,7 @@ struct WsServer {
     define send(self, text: String) -> Bool {
         c := self._client
         if c == null { return false }
-        if not _send_frame(c, "1", text) {
+        if not _send_frame(c, 1, text.bytes()) {
             self._dropped(c)
             return false
         }
@@ -183,136 +182,97 @@ define accept_key(key: String) -> String {
 
 // Frames until the client closes: texts into the inbox, pings answered.
 define _read_frames(srv: WsServer, c: Socket) -> void {
-    buf := ""                // what's come, as hex
-    parts := []              // a fragmented message's pieces (hex) so far
+    buf := Bytes()           // what's come, not yet a whole frame
+    parts := Bytes()         // a fragmented message's pieces so far
     while true {
         f := parse_frame(buf)
         if f.length() == 0 {
             chunk := c.recv(65536)
             if chunk == "" { return }
-            buf = buf + hex.encode(chunk)
+            buf.extend(chunk.bytes())
             continue
         }
         fin: Bool = f[0]
         opcode: Int = f[1]
-        payload: String = f[2]
-        buf = buf.substring(Int(f[3]), buf.length())
+        payload: Bytes = f[2]
+        used: Int = f[3]
+        buf = buf[used:]
         if opcode == 1 or opcode == 2 or opcode == 0 {
-            parts.append(payload)
+            parts.extend(payload)
             if fin {
-                srv.inbox.append(hex.decode("".join(parts)))
-                parts = []
+                srv.inbox.append(parts.decode())
+                parts = Bytes()
             }
         } elif opcode == 8 {
             _send_close(c)
             return
         } elif opcode == 9 {
-            _send_frame(c, "a", hex.decode(payload))       // (a pong with the ping's bytes)
+            _send_frame(c, 10, payload)                     // (a pong with the ping's bytes)
         }
     }
 }
 
 ---
-The first whole frame in `buf` (hex): [fin, opcode, payload (hex,
-unmasked), hex digits used] — [] until it has all come.
+The first whole frame in `buf`: [fin, opcode, payload (unmasked), bytes
+used] — [] until it has all come.
 ---
-define parse_frame(buf: String) -> List {
-    n := Int(buf.length() / 2)
+define parse_frame(buf: Bytes) -> List {
+    n := buf.length()
     if n < 2 { return [] }
-    b0 := _byte(buf, 0)
-    b1 := _byte(buf, 1)
-    size := b1 & 0x7f
+    size := buf[1] & 0x7f
     pos := 2
     if size == 126 {
         if n < 4 { return [] }
-        size = _byte(buf, 2) << 8 | _byte(buf, 3)
+        size = buf[2] << 8 | buf[3]
         pos = 4
     } elif size == 127 {
         if n < 10 { return [] }
         size = 0
-        for i: Int in 2..10 { size = size << 8 | _byte(buf, i) }
+        for i: Int in 2..10 { size = size << 8 | buf[i] }
         pos = 10
     }
-    mask := []
-    if b1 & 0x80 != 0 {
+    masked := buf[1] & 0x80 != 0
+    mask := Bytes()
+    if masked {
         if n < pos + 4 { return [] }
-        for i: Int in 0..4 { mask.append(_byte(buf, pos + i)) }
+        mask = buf[pos:pos + 4]
         pos = pos + 4
     }
     if n < pos + size { return [] }
-    payload := buf.substring(pos * 2, (pos + size) * 2)
-    if mask.length() > 0 { payload = unmask(payload, mask) }
-    return [b0 & 0x80 != 0, b0 & 0x0f, payload, (pos + size) * 2]
+    payload := buf[pos:pos + size]
+    if masked { unmask(payload, mask) }
+    return [buf[0] & 0x80 != 0, buf[0] & 0x0f, payload, pos + size]
 }
 
---- `payload` (hex) XORed with the 4-byte `mask`, as hex. ---
-define unmask(payload: String, mask: List) -> String {
-    names := _hex_names()
-    out := []
-    codes := payload.codes()
-    n := Int(codes.length() / 2)
-    i := 0
-    while i < n {
-        v := _digit(Int(codes[i * 2])) << 4 | _digit(Int(codes[i * 2 + 1]))
-        m: Int = mask[i & 3]
-        out.append(names[v ^ m])
-        i = i + 1
-    }
-    return "".join(out)
+--- XOR `payload` with the 4-byte `mask`, in place. ---
+define unmask(payload: Bytes, mask: Bytes) -> void {
+    for i: Int in 0..payload.length() { payload[i] = payload[i] ^ mask[i & 3] }
 }
 
---- A frame's bytes for `text` (opcode "1" text, "a" pong...; not masked, as a server's are), sent. ---
-define _send_frame(c: Socket, opcode: String, text: String) -> Bool {
-    size := Int(hex.encode(text).length() / 2)
-    return c.send(hex.decode("8" + opcode + frame_length(size)) + text) >= 0
+--- A frame of `payload` (opcode 1 text, 10 pong...; not masked, as a server's are), sent. ---
+define _send_frame(c: Socket, opcode: Int, payload: Bytes) -> Bool {
+    frame := Bytes([0x80 | opcode]) + frame_length(payload.length()) + payload
+    return c.send(frame.decode()) >= 0
 }
 
---- A frame header's length bytes (hex) for `size` payload bytes. ---
-define frame_length(size: Int) -> String {
-    if size < 126 { return _hex_of(size, 1) }
-    if size < 65536 { return "7e" + _hex_of(size, 2) }
-    return "7f" + _hex_of(size, 8)
+--- A frame header's length bytes for `size` payload bytes. ---
+define frame_length(size: Int) -> Bytes {
+    if size < 126 { return Bytes([size]) }
+    out := Bytes([size < 65536 ? 126 : 127])
+    count := size < 65536 ? 2 : 8
+    for k: Int in 0..count { out.append((size >> (8 * (count - 1 - k))) & 0xff) }
+    return out
 }
 
 define _send_close(c: Socket) -> void {
     try {
-        c.send(hex.decode("8800"))
+        c.send(Bytes([0x88, 0]).decode())
     } catch (e: Exception) {
     }
 }
 
 // A port in 10000-65535 (math.random isn't seeded: the same every run).
 define _random_port() -> Int {
-    v := 0
-    for c in crypto.random_hex(4).codes() { v = v << 4 | _digit(Int(c)) }
-    return 10000 + v % 55536
-}
-
-// ----- bytes as hex -----
-
-define _digit(code: Int) -> Int {
-    return code <= 57 ? code - 48 : (code >= 97 ? code - 87 : code - 55)
-}
-
-define _byte(buf: String, i: Int) -> Int {
-    return _digit(buf.code(i * 2)) << 4 | _digit(buf.code(i * 2 + 1))
-}
-
-// `v` as `count` bytes of hex, big-endian.
-define _hex_of(v: Int, count: Int) -> String {
-    names := _hex_names()
-    out := ""
-    for k: Int in 0..count { out = String(names[(v >> (8 * k)) & 0xff]) + out }
-    return out
-}
-
-_NAMES := []
-
-// "00" .. "ff".
-define _hex_names() -> List {
-    if _NAMES.length() == 0 {
-        digits := "0123456789abcdef"
-        for i: Int in 0..256 { _NAMES.append(digits.substring(i >> 4, (i >> 4) + 1) + digits.substring(i & 15, (i & 15) + 1)) }
-    }
-    return _NAMES
+    b := hex.decode(crypto.random_hex(4)).bytes()
+    return 10000 + (b[0] << 8 | b[1]) % 55536
 }
