@@ -1,0 +1,20 @@
+# Claude Code in Quirk IDE: the claude CLI's IDE integration (as VS Code's
+# extension does) — it sees the selection, @-mentions files, shows its
+# edits as diffs to accept or reject, reads the Problems.
+name = "claude-code"
+display_name = "Claude Code"
+version = "0.1.0"
+description = "Claude Code in a terminal tab, connected to the IDE: the selection, @-mentions, its edits as diffs to accept or reject, the Problems"
+main = "main.qk"
+where = "workspace"          # where the folder is (a WSL folder: in its distro, where claude runs)
+
+[[commands]]
+id = "claude.open"
+title = "Claude Code: Open"
+keys = "Ctrl+Escape"
+
+[[commands]]
+id = "claude.mention"
+title = "Claude Code: Insert At-Mention"
+keys = "Ctrl+Alt+K"
+when = "editor"

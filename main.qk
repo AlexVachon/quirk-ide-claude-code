@@ -1,0 +1,281 @@
+// Claude Code in Quirk IDE: the IDE side of the claude CLI's IDE
+// integration, as VS Code's extension is. A WebSocket server on
+// 127.0.0.1 (src/ws.qk) speaks MCP to the CLI; ~/.claude/ide/<port>.lock
+// tells the CLI where it is (and its token). The CLI then sees the
+// selection, @-mentions files, opens its edits as diffs to accept or
+// reject, reads the Problems. "Claude Code: Open" runs `claude` in a
+// terminal tab, told the port (CLAUDE_CODE_SSE_PORT) so it connects.
+use sys
+use fs
+use process
+use crypto
+use encoding.json
+use extension
+from src.ws use { WsServer }
+from src.mcp use { tools, diagnostics_for, selection_params, text_result, file_url }
+
+struct Claude {
+    ext: extension.Extension
+    ws: WsServer
+    lock: String             // the lock file written ("": none)
+    selection: Map           // the last selection_changed's params (null: none yet)
+    _logged: Int
+
+    define __init(self, ext: extension.Extension) -> void {
+        self.ext = ext
+        self.ws = null
+        self.lock = ""
+        self.selection = null
+        self._logged = 0
+    }
+
+    --- The server up, the lock file written. ---
+    define start(self) -> void {
+        self.ws = WsServer(crypto.uuid())
+        port := self.ws.start()
+        self.write_lock()
+        self.ext.log("listening on 127.0.0.1:" + String(port) + " — run Claude Code: Open (Ctrl+Escape), or /ide in a claude started here")
+        self.ext.every(10, fn() { self.pump() })
+    }
+
+    --- The server down, the lock file gone. ---
+    define stop(self) -> void {
+        if self.lock != "" and fs.exists(self.lock) { fs.remove(self.lock) }
+        self.lock = ""
+        if self.ws != null { self.ws.close() }
+    }
+
+    --- ~/.claude/ide/<port>.lock: where the IDE is, its folder, the token (only the user can read it). ---
+    define write_lock(self) -> void {
+        home := sys.env("HOME")
+        if home == "" { return }
+        claude_dir := fs.join(home, ".claude")
+        dir := fs.join(claude_dir, "ide")
+        if not fs.exists(dir) {
+            fs.mkdir(dir, parents=true)
+            _chmod("700", dir)
+        }
+        path := fs.join(dir, String(self.ws.port) + ".lock")
+        folders := self.ext.folder != "" ? [self.ext.folder] : []
+        fs.write_text(path, json.dumps({"pid": process.pid(), "workspaceFolders": folders, "ideName": "Quirk IDE",
+                                        "transport": "ws", "runningInWindows": false, "authToken": self.ws.token}))
+        _chmod("600", path)
+        self.lock = path
+    }
+
+    // What the server's tasks got: handled (the extension's timer).
+    define pump(self) -> void {
+        while self.ws.log.length() > 0 { self.ext.log(String(_take(self.ws.log))) }
+        while self.ws.events.length() > 0 {
+            e := String(_take(self.ws.events))
+            if e == "connected" {
+                self.ext.log("Claude Code connected")
+                self.ext.message("Claude Code connected")
+            } else {
+                self.ext.log("Claude Code disconnected")
+            }
+        }
+        while self.ws.inbox.length() > 0 {
+            text := String(_take(self.ws.inbox))
+            m: Any = null
+            try {
+                m = json.parse(text)
+            } catch (e: Exception) {
+                self.ext.log("not JSON: " + text.substring(0, 200))
+                continue
+            }
+            if type(m) == "Map" { self.handle(m) }
+        }
+    }
+
+    --- One MCP message from the CLI. ---
+    define handle(self, m: Map) -> void {
+        method := m.has("method") ? String(m["method"]) : ""
+        if method == "" { return }                                    // (an answer: it asks nothing of the CLI)
+        params: Map = m.has("params") and type(m["params"]) == "Map" ? m["params"] : {}
+        if not m.has("id") {
+            if method == "notifications/initialized" { self.tell_selection() }
+            return
+        }
+        id := m["id"]
+        if method == "initialize" {
+            version := params.has("protocolVersion") ? String(params["protocolVersion"]) : "2025-06-18"
+            self.reply(id, {"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
+                            "serverInfo": {"name": "Quirk IDE", "version": "0.1.0"}})
+        } elif method == "ping" {
+            self.reply(id, {})
+        } elif method == "tools/list" {
+            self.reply(id, {"tools": tools()})
+        } elif method == "tools/call" {
+            name := params.has("name") ? String(params["name"]) : ""
+            args: Map = params.has("arguments") and type(params["arguments"]) == "Map" ? params["arguments"] : {}
+            try {
+                self.call(id, name, args)
+            } catch (e: Exception) {
+                self.ext.log(name + ": " + e.message)
+                self.reply(id, {"content": [{"type": "text", "text": "Error: " + e.message}], "isError": true})
+            }
+        } else {
+            self.send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found: " + method}})
+        }
+    }
+
+    --- A tool call: answered now, or (openDiff) once the user decides. ---
+    define call(self, id: Any, name: String, args: Map) -> void {
+        ext := self.ext
+        if name == "openDiff" {
+            old_path := _arg(args, "old_file_path")
+            new_path := _arg(args, "new_file_path")
+            path := new_path != "" ? new_path : old_path
+            title := _arg(args, "tab_name")
+            if title == "" { title = fs.basename(path) }
+            current := old_path != "" ? ext.text(old_path) : null
+            proposed := _arg(args, "new_file_contents")
+            ext.review(title, path, current != null ? current : "", proposed, fn(accepted, text) {
+                if accepted {
+                    self.reply(id, {"content": [{"type": "text", "text": "FILE_SAVED"}, {"type": "text", "text": text}]})
+                } else {
+                    self.reply(id, {"content": [{"type": "text", "text": "DIFF_REJECTED"}, {"type": "text", "text": title}]})
+                }
+            })
+        } elif name == "close_tab" {
+            ext.close_diff(_arg(args, "tab_name"))
+            self.reply(id, text_result("TAB_CLOSED"))
+        } elif name == "closeAllDiffTabs" {
+            n := ext.close_diffs()
+            self.reply(id, text_result("CLOSED_" + String(n) + "_DIFF_TABS"))
+        } elif name == "getDiagnostics" {
+            uri := _arg(args, "uri")
+            path := uri.startswith("file://") ? uri.substring(7, uri.length()) : uri
+            self.reply(id, text_result(json.dumps(diagnostics_for(ext.problems(path), path))))
+        } elif name == "openFile" {
+            path := _arg(args, "filePath")
+            ok := ext.open(path)
+            self.reply(id, text_result(ok ? "Opened file: " + path : "Couldn't open " + path))
+        } elif name == "getOpenEditors" {
+            tabs := []
+            for x in ext.editors() {
+                e: Map = x
+                tabs.append({"uri": file_url(String(e["path"])), "isActive": e["current"], "isDirty": e["dirty"],
+                             "label": fs.basename(String(e["path"]))})
+            }
+            self.reply(id, text_result(json.dumps({"tabs": tabs})))
+        } elif name == "getWorkspaceFolders" {
+            folders := ext.folder != "" ? [{"name": fs.basename(ext.folder), "uri": file_url(ext.folder), "path": ext.folder}] : []
+            self.reply(id, text_result(json.dumps({"success": true, "folders": folders, "rootPath": ext.folder})))
+        } elif name == "getCurrentSelection" or name == "getLatestSelection" {
+            cur := ext.current()
+            self.reply(id, text_result(json.dumps(cur != null ? selection_params(cur) : {"success": false, "message": "No active editor"})))
+        } elif name == "checkDocumentDirty" {
+            path := _arg(args, "filePath")
+            dirty := false
+            for x in ext.editors() {
+                e: Map = x
+                if String(e["path"]) == path { dirty = Bool(e["dirty"]) }
+            }
+            self.reply(id, text_result(json.dumps({"success": true, "filePath": path, "isDirty": dirty})))
+        } elif name == "saveDocument" {
+            path := _arg(args, "filePath")
+            ok := ext.save(path)
+            self.reply(id, text_result(json.dumps({"success": ok, "filePath": path})))
+        } else {
+            self.reply(id, {"content": [{"type": "text", "text": "Unknown tool: " + name}], "isError": true})
+        }
+    }
+
+    define reply(self, id: Any, result: Any) -> void {
+        self.send({"jsonrpc": "2.0", "id": id, "result": result})
+    }
+
+    define send(self, message: Map) -> void {
+        self.ws.send(json.dumps(message))
+    }
+
+    // The selection now (or the last one heard) to the CLI.
+    define tell_selection(self) -> void {
+        if self.selection == null {
+            try {
+                cur := self.ext.current()
+                if cur != null { self.selection = selection_params(cur) }
+            } catch (e: Exception) {
+            }
+        }
+        if self.selection != null and self.ws.connected() {
+            self.send({"jsonrpc": "2.0", "method": "selection_changed", "params": self.selection})
+        }
+    }
+
+    --- The IDE's selection moved (editor/selection). ---
+    define selected(self, p: Map) -> void {
+        start: List = p["start"]
+        end: List = p["end"]
+        self.selection = selection_params({"path": p["path"], "text": p["text"], "start": start, "end": end})
+        self.tell_selection()
+    }
+
+    --- Claude Code: Insert At-Mention — the file (and the lines selected) into the prompt. ---
+    define mention(self) -> void {
+        cur := self.ext.current()
+        if cur == null {
+            self.ext.message("No file open to mention")
+            return
+        }
+        if not self.ws.connected() {
+            self.ext.message("Claude Code isn't connected — Claude Code: Open (Ctrl+Escape)")
+            return
+        }
+        params := {"filePath": cur["path"]}
+        start: List = cur["start"]
+        end: List = cur["end"]
+        if Int(start[0]) != Int(end[0]) or Int(start[1]) != Int(end[1]) {
+            last := Int(end[0])
+            if Int(end[1]) == 0 and last > Int(start[0]) { last = last - 1 }     // (a selection ending at a line's start: not that line)
+            params["lineStart"] = Int(start[0])
+            params["lineEnd"] = last
+        }
+        self.send({"jsonrpc": "2.0", "method": "at_mentioned", "params": params})
+    }
+
+    --- Claude Code: Open — `claude` in a terminal tab, told where the IDE is. ---
+    define open(self) -> void {
+        command := ["claude"]
+        if self.ext.settings.has("command") { command = String(self.ext.settings["command"]).split(" ") }
+        self.ext.terminal("Claude Code", command, env={"CLAUDE_CODE_SSE_PORT": String(self.ws.port), "ENABLE_IDE_INTEGRATION": "true"})
+    }
+}
+
+// The first of `items`, taken out (a queue the server's tasks fill).
+define _take(items: List) -> Any {
+    x := items[0]
+    items.remove_at(0)
+    return x
+}
+
+define _arg(args: Map, name: String) -> String {
+    return args.has(name) and args[name] != null ? String(args[name]) : ""
+}
+
+define _chmod(mode: String, path: String) -> void {
+    try {
+        process.run(["chmod", mode, path])
+    } catch (e: Exception) {
+    }
+}
+
+define main() -> void {
+    ext := extension.Extension()
+    claude := Claude(ext)
+    ext.on_start = fn() { claude.start() }
+    ext.on_stop = fn() { claude.stop() }
+    ext.command("claude.open", fn(args) { claude.open() })
+    ext.command("claude.mention", fn(args) { claude.mention() })
+    ext.on("editor/selection", fn(p) { claude.selected(p) })
+    ext.on("folder/changed", fn(p) {
+        m: Map = p
+        ext.folder = String(m["folder"])
+        if claude.ws != null { claude.write_lock() }
+    })
+    code := ext.run()
+    claude.stop()
+    sys.exit(code)
+}

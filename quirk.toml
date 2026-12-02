@@ -1,0 +1,6 @@
+name          = "claude-code-extension"
+version       = "0.1.0"
+description   = "Claude Code in Quirk IDE"
+
+[deps]
+extension = "../../../quirk-libs/extension"

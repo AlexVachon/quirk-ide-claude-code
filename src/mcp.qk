@@ -1,0 +1,95 @@
+// What the IDE's MCP server offers Claude Code — the tools (as VS Code's
+// extension names them) and the shapes of their answers.
+use fs
+
+--- The tools/list answer: each tool's name, description, input schema. ---
+define tools() -> List {
+    return [
+        _tool("openDiff", "Open a diff of a file's proposed new contents for the user to accept or reject",
+              {"old_file_path": _str("Path to the file as it is now"), "new_file_path": _str("Path to the file the new contents are for"),
+               "new_file_contents": _str("The proposed contents of the file"), "tab_name": _str("A name for the diff's tab")},
+              ["old_file_path", "new_file_path", "new_file_contents", "tab_name"]),
+        _tool("close_tab", "Close a diff tab by its name", {"tab_name": _str("The tab's name")}, ["tab_name"]),
+        _tool("closeAllDiffTabs", "Close all diff tabs in the editor", {}, []),
+        _tool("getDiagnostics", "Get the errors, warnings and other problems the IDE shows (its Problems panel), for one file or all",
+              {"uri": _str("file:// URI of one file to check; omit for every file with problems")}, []),
+        _tool("openFile", "Open a file in the editor", {"filePath": _str("Path to the file")}, ["filePath"]),
+        _tool("getOpenEditors", "The files open in the editor", {}, []),
+        _tool("getWorkspaceFolders", "The folder open in the IDE", {}, []),
+        _tool("getCurrentSelection", "The current file and what's selected in it", {}, []),
+        _tool("checkDocumentDirty", "Whether a file has unsaved changes", {"filePath": _str("Path to the file")}, ["filePath"]),
+        _tool("saveDocument", "Save a file's unsaved changes", {"filePath": _str("Path to the file")}, ["filePath"]),
+    ]
+}
+
+define _tool(name: String, description: String, props: Map, required: List) -> Map {
+    return {"name": name, "description": description,
+            "inputSchema": {"type": "object", "properties": props, "required": required, "additionalProperties": false}}
+}
+
+define _str(description: String) -> Map {
+    return {"type": "string", "description": description}
+}
+
+--- A tool's answer: one text. ---
+define text_result(text: String) -> Map {
+    return {"content": [{"type": "text", "text": text}]}
+}
+
+--- file:///path for `path`. ---
+define file_url(path: String) -> String {
+    return "file://" + path
+}
+
+---
+The IDE's problems ({path, line, col, severity, message} each) as
+getDiagnostics answers: [{uri, diagnostics: [{message, severity, range,
+source}]}] a file each — `only` (a path) answered even with none.
+---
+define diagnostics_for(problems: List, only: String) -> List {
+    by := {}
+    order := []
+    if only != "" {
+        by[only] = []
+        order.append(only)
+    }
+    for x in problems {
+        p: Map = x
+        path := String(p["path"])
+        if not by.has(path) {
+            by[path] = []
+            order.append(path)
+        }
+        line := Int(p["line"])
+        col := Int(p["col"])
+        list: List = by[path]
+        list.append({"message": p["message"], "severity": _severity(String(p["severity"])),
+                     "range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": col + 1}},
+                     "source": "Quirk IDE"})
+    }
+    out := []
+    for k in order { out.append({"uri": file_url(String(k)), "diagnostics": by[String(k)]}) }
+    return out
+}
+
+define _severity(level: String) -> String {
+    if level == "error" { return "Error" }
+    if level == "warning" { return "Warning" }
+    if level == "hint" { return "Hint" }
+    return "Information"
+}
+
+---
+selection_changed's params for the IDE's {path, text, start, end}
+([line, col] each): {text, filePath, fileUrl, selection: {start, end,
+isEmpty}} — lines and characters from 0.
+---
+define selection_params(cur: Map) -> Map {
+    start: List = cur["start"]
+    end: List = cur["end"]
+    path := String(cur["path"])
+    empty := Int(start[0]) == Int(end[0]) and Int(start[1]) == Int(end[1])
+    return {"text": cur.has("text") and cur["text"] != null ? String(cur["text"]) : "", "filePath": path, "fileUrl": file_url(path),
+            "selection": {"start": {"line": Int(start[0]), "character": Int(start[1])},
+                          "end": {"line": Int(end[0]), "character": Int(end[1])}, "isEmpty": empty}}
+}
