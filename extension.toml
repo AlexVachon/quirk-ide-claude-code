@@ -12,6 +12,8 @@ where = "workspace"          # where the folder is (a WSL folder: in its distro,
 id = "claude.open"
 title = "Claude Code: Open"
 keys = "Ctrl+Escape"
+menu = "editor/title"        # a button at the right end of the editor tabs' row (as VS Code's)
+icon = "icon.png"
 
 [[commands]]
 id = "claude.mention"
