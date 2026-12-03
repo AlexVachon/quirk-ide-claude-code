@@ -1,0 +1,53 @@
+# A stand-in for `claude -p --input-format stream-json --output-format
+# stream-json` (the chat's tests): each user message gets streamed text,
+# then an Edit of a.txt it asks permission for (can_use_tool); allowed,
+# the file is changed. Its arguments go to argv.json (to see --resume).
+import json, os, sys
+
+def out(m):
+    sys.stdout.write(json.dumps(m) + "\n")
+    sys.stdout.flush()
+
+json.dump(sys.argv[1:], open(os.path.join(os.getcwd(), "argv.json"), "w"))
+session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "fake-session"
+started = False
+n = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "initialize":
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
+            "commands": [{"name": "compact", "description": "Clear history but keep a summary", "argumentHint": "<instructions>"},
+                         {"name": "review", "description": "Review a pull request", "aliases": ["rv"]}]}}})
+        continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "interrupt":
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
+        out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Interrupted"})
+        continue
+    if m.get("type") != "user":
+        continue
+    if not started:
+        started = True
+        out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model"})
+    n += 1
+    text = m["message"]["content"][-1]["text"]
+    json.dump(m["message"]["content"], open(os.path.join(os.getcwd(), "content.json"), "w"))
+    for piece in ["You said: ", "**" + text + "**"]:
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}})
+    out({"type": "assistant", "message": {"content": [{"type": "text", "text": "You said: **" + text + "**"}]}})
+    if text == "no edit":
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        continue
+    path = os.path.join(os.getcwd(), "a.txt")
+    edit = {"file_path": path, "old_string": "one\n", "new_string": "uno\ndos\n"}
+    tid = "tool%d" % n
+    out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid, "name": "Edit", "input": edit}]}})
+    out({"type": "control_request", "request_id": "req%d" % n,
+         "request": {"subtype": "can_use_tool", "tool_name": "Edit", "input": edit, "tool_use_id": tid}})
+    answer = json.loads(sys.stdin.readline())
+    allowed = answer["response"]["response"]["behavior"] == "allow"
+    if allowed:
+        t = open(path).read()
+        open(path, "w").write(t.replace("one\n", "uno\ndos\n", 1))
+    out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "is_error": not allowed,
+                                                  "content": "ok" if allowed else "denied"}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})

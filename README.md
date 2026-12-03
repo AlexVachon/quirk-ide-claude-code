@@ -4,8 +4,20 @@ This extension connects [Claude Code](https://code.claude.com) (the `claude`
 CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
 `claude` login, with no API key.
 
-- **Claude Code: Open** (Ctrl+Escape) runs `claude` in a terminal tab that is
-  already connected to the IDE.
+- **Claude Code: Open** (Ctrl+Escape, or the spark button on the tabs' row)
+  opens the chat to the right of the current file, as VS Code does. Type
+  in the box at the bottom: Enter sends, Shift+Enter starts a new line.
+  Claude's answer streams in, each tool it uses is a line, and before it
+  edits a file or runs a command it asks with a card: **Allow**, **Deny**,
+  and for an edit **View changes** (a diff).
+- Each message tells Claude the file you're on, or the lines you've
+  selected, as VS Code's does. The chip over the box shows which
+  (`main.qk:3-7`); click it to stop sending it.
+- Type `/` for Claude Code's slash commands (its own, your skills and
+  plugins'), with what each does: Up / Down, then Tab or Enter.
+- The chat's header: **+N -M** (the lines its edits added and removed;
+  click it for the files), the clock (a past conversation in this folder,
+  shown and continued) and ⊕ (a new conversation). **Stop** interrupts it.
 - Claude sees the file and the selection you're on: select some lines and
   ask about "this".
 - **Claude Code: Insert At-Mention** (Ctrl+Alt+K) puts `@file#L3-7` for the
@@ -18,7 +30,17 @@ CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
 
 ## How it works
 
-This is the same protocol the VS Code extension uses:
+The chat (`src/chat.qk`) runs `claude -p --input-format stream-json
+--output-format stream-json --permission-prompt-tool stdio`: what you type
+goes in as user messages, and its permission questions come back as
+`can_use_tool` control requests the cards answer. It starts when the chat
+opens (nothing is sent until you type) and is asked `initialize`, whose
+answer lists the slash commands. A message starts with an
+`<ide_selection>` or `<ide_opened_file>` note when there's a file. The IDE draws the chat:
+the extension sends it a tree of nodes (`view_set`, `view_patch` in the
+extension library).
+
+The connection to the IDE is the same protocol the VS Code extension uses:
 
 - `main.qk` runs a WebSocket server on 127.0.0.1, in `src/ws.qk`.
 - It writes `~/.claude/ide/<port>.lock`, which holds the port, the folder and
@@ -41,6 +63,7 @@ folder, that's inside the distro, next to the `claude` you use there.
 | setting | |
 |---|---|
 | `extensions.claude-code.command` | the command to run in place of `claude`, e.g. `"claude --model opus"` |
+| `extensions.claude-code.useTerminal` | `true`: Open runs Claude Code's own terminal UI in a tab, not the chat |
 
 ## Testing
 
@@ -58,7 +81,10 @@ The test plays both sides, the IDE and the CLI. It checks:
 - pings;
 - that a selection change reaches Claude;
 - the @-mention;
-- **Open**;
+- the chat, against a fake `claude` (`tests/fake_claude.py`): a message
+  streamed back, a permission card allowed (the file edited, +2 -1 in the
+  header) and denied, a past conversation resumed (`--resume`), a new chat;
+- **Open** with `useTerminal`;
 - a second client replacing the first;
 - that the lock file is removed on exit.
 

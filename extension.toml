@@ -4,7 +4,7 @@
 name = "claude-code"
 display_name = "Claude Code"
 version = "0.1.0"
-description = "Claude Code in a terminal tab, connected to the IDE: the selection, @-mentions, its edits as diffs to accept or reject, the Problems"
+description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
 main = "main.qk"
 where = "workspace"          # where the folder is (a WSL folder: in its distro, where claude runs)
 

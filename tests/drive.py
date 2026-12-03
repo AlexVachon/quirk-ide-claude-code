@@ -137,7 +137,8 @@ answers["diff/review"] = lambda p: {"accepted": True, "text": p["right"] + "(edi
 answers["diff/close"] = lambda p: True
 answers["diff/close_all"] = lambda p: 2
 
-init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {}})
+fake = os.path.join(here, "tests", "fake_claude.py")
+init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"command": "python3 " + fake}})
 check(init is not None and sorted(init["result"]["commands"]) == ["claude.mention", "claude.open"], "initialize: its commands")
 locks = glob.glob(os.path.join(home, ".claude", "ide", "*.lock"))
 check(len(locks) == 1, "a lock file in ~/.claude/ide")
@@ -224,11 +225,121 @@ cli_wait(lambda m: m.get("method") == "at_mentioned")
 at = cli_find(lambda m: m.get("method") == "at_mentioned")
 check(at and at["params"] == {"filePath": "/work/a.qk", "lineStart": 1, "lineEnd": 1}, "Insert At-Mention → at_mentioned")
 
-# Open: claude in a terminal, told the port.
-answers["terminal/open"] = lambda p: 1
+# ----- the chat (Open): a view beside the file, claude -p in stream-json -----
+work = tempfile.mkdtemp(prefix="claude-chat-")
+open(os.path.join(work, "a.txt"), "w").write("one\ntwo\n")
+ide_send({"jsonrpc": "2.0", "method": "folder/changed", "params": {"folder": work}})
+view = {"root": None}
+
+def find(n, key):
+    if not isinstance(n, dict): return None
+    if n.get("key") == key: return n
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+        f = find(c, key)
+        if f: return f
+    return None
+
+def apply_views():
+    "The view/set and view/patch seen so far applied (as the IDE does)."
+    for meth, p in seen:
+        if meth == "view/set": view["root"] = p["root"]
+        elif meth == "view/patch" and view["root"]:
+            n = find(view["root"], p["key"])
+            if n is None: continue
+            n.update(p.get("props", {}))
+            if "children" in p: n["children"] = p["children"]
+            if "append" in p: n.setdefault("children", []).extend(p["append"])
+    del seen[:]
+
+def texts(n):
+    "Every text in the tree under n (spans joined)."
+    if not isinstance(n, dict): return []
+    out = []
+    if "text" in n: out.append(str(n["text"]))
+    if "spans" in n: out.append("".join(s["text"] for s in n["spans"]))
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+        out += texts(c)
+    return out
+
+def view_event(key, event, value=""):
+    ide_send({"jsonrpc": "2.0", "method": "view/event", "params": {"id": "claude.chat", "key": key, "event": event, "value": value}})
+
+def wait_view(pred, timeout=30):
+    def ok():
+        apply_views()
+        return view["root"] is not None and pred(view["root"])
+    return pump(ok, timeout)
+
+answers["view/open"] = lambda p: True
 ide_request("command/run", {"id": "claude.open", "args": None})
-term = next((p for (meth, p) in seen if meth == "terminal/open"), None)
-check(term and term["command"] == ["claude"] and term["env"]["CLAUDE_CODE_SSE_PORT"] == str(port), "Open: claude in a terminal tab with CLAUDE_CODE_SSE_PORT")
+opened = next((p for (meth, p) in seen if meth == "view/open"), None)
+check(opened and opened["id"] == "claude.chat" and opened["beside"] is True, "Open: the chat view, beside the file")
+check(wait_view(lambda r: find(r, "prompt") is not None and find(r, "history") is not None and find(r, "new") is not None),
+      "the chat: a prompt, history and new-chat buttons")
+check(find(view["root"], "changes") is None, "no +/- before anything changed")
+check(wait_view(lambda r: len(find(r, "prompt").get("completions", [])) == 3), "the slash commands (initialize) for the prompt's completion")
+check(find(view["root"], "prompt")["completions"][0][0] == "compact" and find(view["root"], "prompt")["completions"][2][0] == "rv", "their names, descriptions and aliases")
+
+view_event("prompt", "submit", "hello")
+check(wait_view(lambda r: any("Allow Edit?" in t for t in texts(r))), "a message sent: streamed back, then a permission card")
+check(any(t == "You said: **hello**" for t in texts(view["root"])), "the streamed text, whole")
+check(any(t == "hello" for t in texts(view["root"])), "the user's message in the transcript")
+content = json.load(open(os.path.join(work, "content.json")))
+check(len(content) == 2 and content[0]["text"].startswith("<ide_selection>The user selected the lines 2 to 2 from /work/a.qk:\ntwo\n")
+      and content[1]["text"] == "hello", "the message tells Claude the file and the lines selected")
+check(any(t == "◉ a.qk:2" for t in texts(view["root"])), "the context chip: a.qk:2")
+argv = json.load(open(os.path.join(work, "argv.json")))
+check("--input-format" in argv and "stream-json" in argv and "--permission-prompt-tool" in argv and "--resume" not in argv, "claude -p in stream-json, permissions asked of the IDE")
+card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Edit?" in t for t in texts(n)))
+allow = find(card, next(k for k in [c.get("key", "") for c in card["children"][-1]["children"]] if k.startswith("allow:")))
+view_event(allow["key"], "click")
+check(wait_view(lambda r: find(r, "changes") is not None), "allowed: the edit counted (+/- in the header)")
+spans = "".join(s["text"] for s in find(view["root"], "changes")["spans"])
+check(spans == "+2 -1", "the header's +/-: " + spans)
+check(open(os.path.join(work, "a.txt")).read() == "uno\ndos\ntwo\n", "allowed: the file changed")
+check(any(t.startswith("Allowed Edit") for t in texts(view["root"])), "the card says it was allowed")
+check(wait_view(lambda r: find(r, "send") is not None), "done: Send again (not Stop)")
+
+# Denied: nothing changes.
+ide_send({"jsonrpc": "2.0", "method": "editor/selection", "params": {"path": "/work/b.qk", "start": [0, 0], "end": [0, 0], "text": ""}})
+check(wait_view(lambda r: any(t == "◉ b.qk" for t in texts(r))), "another file: the chip follows it")
+view_event("context", "click")
+check(wait_view(lambda r: any(t == "○ b.qk" for t in texts(r))), "the chip clicked: not sent")
+view_event("prompt", "submit", "again")
+check(wait_view(lambda r: len([t for t in texts(r) if "Allow Edit?" in t]) == 1), "a second card")
+card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Edit?" in t for t in texts(n)))
+deny = next(c["key"] for c in card["children"][-1]["children"] if c.get("key", "").startswith("deny:"))
+view_event(deny, "click")
+check(wait_view(lambda r: any(t.startswith("Denied Edit") for t in texts(r))), "denied: the card says so")
+content = json.load(open(os.path.join(work, "content.json")))
+check(len(content) == 1 and content[0]["text"] == "again", "the chip off: no file told")
+view_event("context", "click")
+ide_send({"jsonrpc": "2.0", "method": "editor/selection", "params": {"path": "/work/b.qk", "start": [0, 0], "end": [0, 0], "text": ""}})
+check(open(os.path.join(work, "a.txt")).read() == "uno\ndos\ntwo\n", "denied: the file left alone")
+
+# History: a past conversation picked, shown, continued with --resume.
+proj = os.path.join(home, ".claude", "projects", "".join(c if c.isalnum() else "-" for c in work))
+os.makedirs(proj, exist_ok=True)
+with open(os.path.join(proj, "old-one.jsonl"), "w") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "what is two?"}}) + "\n")
+    f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two is 2."}]}}) + "\n")
+answers["input/pick"] = lambda p: 0 if p["items"] and p["items"][0][0] == "what is two?" else -1
+view_event("history", "click")
+check(wait_view(lambda r: any(t == "Two is 2." for t in texts(r))), "history: a past conversation shown")
+check(find(view["root"], "changes") is None, "history: the counts cleared")
+view_event("prompt", "submit", "no edit")
+check(wait_view(lambda r: any(t == "You said: **no edit**" for t in texts(r))), "history: an answer")
+view_event("prompt", "submit", "/compact")
+check(wait_view(lambda r: any(t == "You said: **/compact**" for t in texts(r))), "a slash command sent")
+content = json.load(open(os.path.join(work, "content.json")))
+check(len(content) == 1 and content[0]["text"] == "/compact", "a slash command: sent alone, no file note")
+check(wait_view(lambda r: any(t == "You said: **no edit**" for t in texts(r))), "history: continued")
+argv = json.load(open(os.path.join(work, "argv.json")))
+check(argv[argv.index("--resume") + 1] == "old-one", "history: claude --resume old-one")
+
+# New conversation: the transcript emptied.
+view_event("new", "click")
+check(wait_view(lambda r: not any("Two is 2." in t for t in texts(r)) and find(r, "empty") is not None), "new chat: the transcript emptied")
 
 # A newer client replaces this one.
 ws2, _, resp2 = connect(lock["authToken"])
@@ -246,6 +357,19 @@ except subprocess.TimeoutExpired:
     proc.kill(); code = None
 check(code == 0, "exit: the process ended (%s)" % code)
 check(not os.path.exists(locks[0]), "exit: the lock file removed")
+
+# The useTerminal setting: Open runs claude in a terminal tab, told the port.
+proc = subprocess.Popen(["quirk", "run", "main.qk"], cwd=here, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+ide_buf = b""; seen[:] = []; answers_got[:] = []
+ws.close(); ws = None                  # (the first one's socket: closed with it)
+answers["terminal/open"] = lambda p: 1
+ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"useTerminal": True}})
+ide_request("command/run", {"id": "claude.open", "args": None})
+term = next((p for (meth, p) in seen if meth == "terminal/open"), None)
+check(term and term["command"] == ["claude"] and "CLAUDE_CODE_SSE_PORT" in term["env"], "useTerminal: claude in a terminal tab with CLAUDE_CODE_SSE_PORT")
+ide_request("shutdown", None)
+ide_send({"jsonrpc": "2.0", "method": "exit"})
+proc.wait(timeout=10)
 
 print("\n%d failed" % len(failures) if failures else "\nall passed")
 sys.exit(1 if failures else 0)

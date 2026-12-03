@@ -4,4 +4,4 @@ description   = "Claude Code in Quirk IDE"
 quirk-version = ">=7.94.0"
 
 [deps]
-extension = "github.com/AlexVachon/quirk-ide-extension@v0.2.0"
+extension = "github.com/AlexVachon/quirk-ide-extension@v0.3.0"

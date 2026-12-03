@@ -1,0 +1,852 @@
+// The chat: Claude Code in a view of the extension's own (the IDE draws
+// it, beside the current file), not its terminal UI. `claude -p` runs
+// with stream-json in and out: what's typed goes in as user messages;
+// its text streams back into the transcript, its tool uses are lines in
+// it, and what it asks permission for is a card with Allow / Deny (the
+// SDK's control protocol: can_use_tool). The header: the lines its edits
+// added and removed (click: the files), past conversations, a new one.
+use sys
+use fs
+use process
+use encoding.json
+use extension
+
+VIEW := "claude.chat"
+
+--- 16400 as "16k", 1250 as "1.2k", 984 as "984". ---
+define short_count(n: Int) -> String {
+    if n < 1000 { return String(n) }
+    if n < 10000 {
+        tenths := (n + 50) / 100
+        return String(tenths / 10) + (tenths % 10 != 0 ? "." + String(tenths % 10) : "") + "k"
+    }
+    return String((n + 500) / 1000) + "k"
+}
+
+--- How many lines `s` has (0 for ""). ---
+define line_count(s: String) -> Int {
+    if s == "" { return 0 }
+    n := s.split("\n").length()
+    if s.endswith("\n") { n = n - 1 }
+    return n
+}
+
+---
+What a tool use is about, in a few words: the file it reads or edits,
+the command it runs, the pattern it looks for.
+---
+define tool_summary(name: String, input: Map) -> String {
+    for k in ["file_path", "notebook_path", "path", "command", "pattern", "url", "query", "description", "prompt"] {
+        if input.has(String(k)) and input[String(k)] != null {
+            s := String(input[String(k)]).replace("\n", " ")
+            return s.length() > 120 ? s.substring(0, 117) + "..." : s
+        }
+    }
+    return ""
+}
+
+---
+The lines an edit tool's `input` adds and takes away: [added, removed]
+(Write: the file's old text `old` given, "" for a new file).
+---
+define edit_counts(name: String, input: Map, old: String = "") -> List {
+    if name == "Edit" {
+        return [line_count(_s(input, "new_string")), line_count(_s(input, "old_string"))]
+    }
+    if name == "MultiEdit" and input.has("edits") and type(input["edits"]) == "List" {
+        a := 0
+        r := 0
+        for e in input["edits"] {
+            if type(e) != "Map" { continue }
+            em: Map = e
+            a = a + line_count(_s(em, "new_string"))
+            r = r + line_count(_s(em, "old_string"))
+        }
+        return [a, r]
+    }
+    if name == "Write" { return [line_count(_s(input, "content")), line_count(old)] }
+    return [0, 0]
+}
+
+define _s(m: Map, k: String) -> String {
+    return m.has(k) and m[k] != null ? String(m[k]) : ""
+}
+
+---
+The folder Claude Code keeps `folder`'s conversations in:
+~/.claude/projects/ and the folder's path, each character that isn't a
+letter or a digit a "-".
+---
+define sessions_dir(home: String, folder: String) -> String {
+    name := ""
+    for i: Int in 0..folder.length() {
+        c := folder[i]
+        ok := (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
+        name = name + (ok ? c : "-")
+    }
+    return fs.join(fs.join(fs.join(home, ".claude"), "projects"), name)
+}
+
+---
+A past conversation's messages from its .jsonl: [role, text] each —
+"user" (what was typed), "assistant" (its text), "tool" (a tool use:
+"Name summary"); and its first prompt (the title).
+---
+define read_session(path: String) -> List {
+    out := []
+    for l in fs.read_text(path).split("\n") {
+        line := String(l).trim()
+        if line == "" { continue }
+        m: Any = null
+        try {
+            m = json.parse(line)
+        } catch (e: Exception) {
+            continue
+        }
+        if type(m) != "Map" { continue }
+        mm: Map = m
+        kind := _s(mm, "type")
+        if (kind != "user" and kind != "assistant") or not mm.has("message") or type(mm["message"]) != "Map" { continue }
+        if mm.has("isSidechain") and mm["isSidechain"] == true { continue }
+        if mm.has("isMeta") and mm["isMeta"] == true { continue }
+        msg: Map = mm["message"]
+        content := msg.has("content") ? msg["content"] : null
+        if type(content) == "String" {
+            text := String(content)
+            if kind == "user" and (text.startswith("<") or text.startswith("Caveat:")) { continue }      // (a command's output, not typed)
+            out.append([kind, text])
+            continue
+        }
+        if type(content) != "List" { continue }
+        for b in content {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            bt := _s(bm, "type")
+            if bt == "text" {
+                text := _s(bm, "text")
+                if kind == "user" and (text.startswith("<") or text.startswith("Caveat:")) { continue }
+                if text.trim() != "" { out.append([kind, text]) }
+            } elif bt == "tool_use" {
+                input: Map = bm.has("input") and type(bm["input"]) == "Map" ? bm["input"] : {}
+                out.append(["tool", (_s(bm, "name") + " " + tool_summary(_s(bm, "name"), input)).trim()])
+            }
+        }
+    }
+    return out
+}
+
+--- The first thing typed in a past conversation (its title in the list), "" if none. ---
+define session_title(path: String) -> String {
+    for x in read_session(path) {
+        m: List = x
+        if String(m[0]) == "user" {
+            t := String(m[1]).replace("\n", " ").trim()
+            return t.length() > 80 ? t.substring(0, 77) + "..." : t
+        }
+    }
+    return ""
+}
+
+---
+What a message tells Claude about where the user is (as VS Code's
+extension does): `place` ({path, start, end, text}, lines and columns
+from 0) — the lines selected, or else the file open. "" for none.
+---
+define context_note(place: Map) -> String {
+    if place == null { return "" }
+    path := _s(place, "path")
+    if path == "" { return "" }
+    text := _s(place, "text")
+    if text != "" {
+        lines := selected_lines(place)
+        return "<ide_selection>The user selected the lines " + String(Int(lines[0]) + 1) + " to " + String(Int(lines[1]) + 1) + " from " + path +
+               ":\n" + text + "\n\nThis may or may not be related to the current task.</ide_selection>"
+    }
+    return "<ide_opened_file>The user opened the file " + path + " in the IDE. This may or may not be related to the current task.</ide_opened_file>"
+}
+
+--- The first and last line selected in `place` (a selection ending at a line's start: not that line). ---
+define selected_lines(place: Map) -> List {
+    start: List = place["start"]
+    end: List = place["end"]
+    first := Int(start[0])
+    last := Int(end[0])
+    if Int(end[1]) == 0 and last > first { last = last - 1 }
+    return [first, last]
+}
+
+--- The context chip's label: "main.qk", or "main.qk:3-7" with lines selected. ---
+define context_label(place: Map) -> String {
+    if place == null or _s(place, "path") == "" { return "" }
+    name := fs.basename(_s(place, "path"))
+    if _s(place, "text") == "" { return name }
+    lines := selected_lines(place)
+    a := Int(lines[0]) + 1
+    b := Int(lines[1]) + 1
+    return name + ":" + String(a) + (b != a ? "-" + String(b) : "")
+}
+
+struct Chat {
+    ext: extension.Extension
+    command: List            // how to run claude (the setting, or ["claude"])
+    env: Map                 // what it gets (where the IDE is: CLAUDE_CODE_SSE_PORT)
+    proc: process.Process
+    session: String          // its session id (from its init; --resume)
+    resume: String           // the session to resume when it starts ("": a new one)
+    busy: Bool
+    added: Int
+    removed: Int
+    changed: List            // the files its edits changed (in order)
+    opened: Bool
+    _buf: String             // its output's last, unfinished line
+    _messages: List          // the transcript's nodes
+    _n: Int                  // for keys
+    _stream_key: String      // the assistant text streaming in ("": none)
+    _stream_text: String
+    _stream_dirty: Bool
+    _asks: Map               // request id -> [tool name, input, card key]
+    _tools: Map              // tool use id -> [key, name, input, counts]
+    _status: String
+    _err: String             // its stderr (shown when it exits on its own)
+    place: Map               // where the user is: {path, start, end, text} — the file and selection last seen (null: none)
+    share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
+    commands: List           // its slash commands: [name, description] each (from its initialize answer)
+
+    define __init(self, ext: extension.Extension, command: List, env: Map) -> void {
+        self.ext = ext
+        self.command = command
+        self.env = env
+        self.proc = null
+        self.session = ""
+        self.resume = ""
+        self.busy = false
+        self.added = 0
+        self.removed = 0
+        self.changed = []
+        self.opened = false
+        self._buf = ""
+        self._messages = []
+        self._n = 0
+        self._stream_key = ""
+        self._stream_text = ""
+        self._stream_dirty = false
+        self._asks = {}
+        self._tools = {}
+        self._status = ""
+        self._err = ""
+        self.place = null
+        self.share = true
+        self.commands = []
+    }
+
+    // ----- the view -----
+
+    --- Open the chat beside the current file (shown again if it's open). ---
+    define open(self) -> void {
+        if self.place == null {
+            // (before the chat's tab takes the focus: the file shown now)
+            try {
+                cur := self.ext.current()
+                if cur != null { self.place = {"path": cur["path"], "start": cur["start"], "end": cur["end"], "text": cur["text"]} }
+            } catch (e: Exception) {
+            }
+        }
+        self.ext.view_open(VIEW, "Claude Code", beside=true)
+        if not self.opened {
+            self.opened = true
+            self.render()
+        }
+        if self.proc == null { self.start() }                  // (ready, its commands known: nothing is sent until a message)
+    }
+
+    --- The whole view, as it is now. ---
+    define render(self) -> void {
+        self.ext.view_set(VIEW, self.tree())
+    }
+
+    define tree(self) -> Map {
+        return {"kind": "column", "children": [
+            self._header(),
+            {"kind": "scroll", "key": "messages", "follow": true, "children": self._shown()},
+            self._context(),
+            {"kind": "input", "key": "prompt", "lines": 3, "padding": 8, "completions": self.commands,
+             "placeholder": "Ask Claude to edit, explain or fix... (Enter: send, Shift+Enter: new line)"},
+            self._footer()
+        ]}
+    }
+
+    define _header(self) -> Map {
+        kids := [{"kind": "text", "key": "title", "text": "Claude Code", "weight": "semibold", "expand": true}]
+        if self.added + self.removed > 0 {
+            kids.append({"kind": "button", "key": "changes", "style": "ghost", "tooltip": "What this chat changed: its files",
+                         "spans": [{"text": "+" + short_count(self.added), "color": "success"},
+                                   {"text": " -" + short_count(self.removed), "color": "error"}]})
+        }
+        kids.append({"kind": "button", "key": "history", "style": "ghost", "icon": fs.join(self.ext.path, "icons/history.png"),
+                     "tooltip": "Past conversations"})
+        kids.append({"kind": "button", "key": "new", "style": "ghost", "icon": fs.join(self.ext.path, "icons/new.png"),
+                     "tooltip": "New conversation"})
+        return {"kind": "row", "key": "header", "padding": 6, "spacing": 2, "children": kids}
+    }
+
+    --- The chip over the prompt: the file (and lines) Claude is told about; clicked, not told. ---
+    define _context(self) -> Map {
+        kids := []
+        label := context_label(self.place)
+        if label != "" {
+            kids.append({"kind": "button", "key": "context", "style": "ghost",
+                         "tooltip": self.share ? "Claude sees this (click: don't send it)" : "Not sent to Claude (click: send it)",
+                         "spans": [{"text": self.share ? "◉ " : "○ ", "color": self.share ? "accent" : "muted"},
+                                   {"text": label, "color": self.share ? "text" : "muted"}]})
+        }
+        return {"kind": "row", "key": "context_row", "padding": 0, "spacing": 4, "children": kids}
+    }
+
+    --- The IDE's file or selection changed (editor/selection): told with the next message. ---
+    define saw(self, p: Map) -> void {
+        self.place = {"path": p["path"], "start": p["start"], "end": p["end"], "text": p.has("text") ? p["text"] : ""}
+        if self.opened { self.ext.view_patch(VIEW, "context_row", children=self._context()["children"]) }
+    }
+
+    define _footer(self) -> Map {
+        status := self._status != "" ? self._status : (self.busy ? "Working..." : "")
+        kids := [{"kind": "text", "key": "status", "text": status, "color": "muted", "expand": true}]
+        if self.busy {
+            kids.append({"kind": "button", "key": "stop", "text": "Stop", "tooltip": "Stop what it's doing"})
+        } else {
+            kids.append({"kind": "button", "key": "send", "text": "Send", "style": "primary", "tooltip": "Send (Enter)"})
+        }
+        return {"kind": "row", "key": "footer", "padding": 8, "spacing": 6, "children": kids}
+    }
+
+    define _shown(self) -> List {
+        if self._messages.length() > 0 { return self._messages }
+        return [{"kind": "column", "key": "empty", "spacing": 6, "children": [
+            {"kind": "text", "text": "Ask Claude about this folder.", "weight": "semibold"},
+            {"kind": "text", "text": "It sees the file and the selection you're on, and asks before it edits a file or runs a command.", "color": "muted"}
+        ]}]
+    }
+
+    define _key(self, prefix: String) -> String {
+        self._n = self._n + 1
+        return prefix + String(self._n)
+    }
+
+    --- A node added to the transcript. ---
+    define add(self, node: Map) -> void {
+        first := self._messages.length() == 0
+        self._messages.append(node)
+        if first {
+            self.ext.view_patch(VIEW, "messages", children=self._messages)
+        } else {
+            self.ext.view_patch(VIEW, "messages", append=[node])
+        }
+    }
+
+    define _set_header(self) -> void {
+        self.ext.view_patch(VIEW, "header", children=self._header()["children"])
+    }
+
+    define _set_footer(self) -> void {
+        self.ext.view_patch(VIEW, "footer", children=self._footer()["children"])
+    }
+
+    define _set_status(self, s: String) -> void {
+        self._status = s
+        self._set_footer()
+    }
+
+    define user_node(self, text: String) -> Map {
+        return {"kind": "box", "key": self._key("u"), "align": "end", "background": "surface", "border": "border", "radius": 10,
+                "padding": 10, "child": {"kind": "markdown", "text": text}}
+    }
+
+    // ----- what happens in it -----
+
+    --- A view event: a button clicked, the prompt sent. ---
+    define event(self, e: Map) -> void {
+        key := _s(e, "key")
+        what := _s(e, "event")
+        if what == "closed" {
+            self.opened = false
+            return
+        }
+        if key == "prompt" and what == "submit" {
+            self.send(_s(e, "value"))
+        } elif key == "send" {
+            text := self._prompt_text()
+            if text.trim() != "" {
+                self.ext.view_patch(VIEW, "prompt", props={"text": ""})
+                self.send(text)
+            }
+        } elif key == "context" {
+            self.share = not self.share
+            self.ext.view_patch(VIEW, "context_row", children=self._context()["children"])
+        } elif key == "stop" {
+            self.interrupt()
+        } elif key == "new" {
+            self.new_chat()
+        } elif key == "history" {
+            self.pick_session()
+        } elif key == "changes" {
+            self.pick_changed()
+        } elif key.startswith("allow:") {
+            self.answer(key.substring(6, key.length()), true)
+        } elif key.startswith("deny:") {
+            self.answer(key.substring(5, key.length()), false)
+        } elif key.startswith("diff:") {
+            self.show_change(key.substring(5, key.length()))
+        }
+    }
+
+    // The prompt's text (the Send button: the IDE doesn't send it with the click).
+    define _prompt_text(self) -> String {
+        try {
+            return self.ext.view_value(VIEW, "prompt")
+        } catch (e: Exception) {
+            return ""
+        }
+    }
+
+    --- `text` sent to Claude (started first if it isn't running). ---
+    define send(self, text: String) -> void {
+        if text.trim() == "" { return }
+        self.add(self.user_node(text))
+        if self.proc == null and not self.start() { return }
+        content := []
+        note := self.share and not text.startswith("/") ? context_note(self.place) : ""     // (a slash command: alone, as typed)
+        if note != "" { content.append({"type": "text", "text": note}) }
+        content.append({"type": "text", "text": text})
+        self._write({"type": "user", "message": {"role": "user", "content": content},
+                     "parent_tool_use_id": null, "session_id": self.session})
+        self.busy = true
+        self._status = ""
+        self._set_footer()
+    }
+
+    --- Claude Code started (`resume`: that conversation). Whether it did. ---
+    define start(self) -> Bool {
+        args := []
+        args.append_all(self.command)
+        args.append_all(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                         "--include-partial-messages", "--permission-prompt-tool", "stdio"])
+        if self.resume != "" { args.append_all(["--resume", self.resume]) }
+        if fs.exists("/bin/bash") and not self.command[0].contains("/") {
+            // (a login shell's PATH: where nvm put claude)
+            wrapped := ["/bin/bash", "-lic", "exec \"$@\"", "claude-chat"]
+            wrapped.append_all(args)
+            args = wrapped
+        }
+        try {
+            self.proc = process.spawn(args, cwd=self.ext.folder, env=self.env)
+        } catch (e: Exception) {
+            self.add({"kind": "text", "key": self._key("e"), "color": "error", "text": "Couldn't start Claude Code (" + String(self.command[0]) + "): " + e.message})
+            self.proc = null
+            return false
+        }
+        self._buf = ""
+        self._err = ""
+        // (as the SDK does: its commands, models... in the answer)
+        self._write({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize", "hooks": null}})
+        self.ext.log("chat: started " + " ".join(self.command) + (self.resume != "" ? " (resuming " + self.resume + ")" : ""))
+        return true
+    }
+
+    --- Its initialize answer: the slash commands (and their aliases) for the prompt's completion. ---
+    define _initialized(self, r: Map) -> void {
+        if not r.has("commands") or type(r["commands"]) != "List" { return }
+        out := []
+        for c in r["commands"] {
+            if type(c) != "Map" { continue }
+            cm: Map = c
+            name := _s(cm, "name")
+            if name == "" { continue }
+            hint := _s(cm, "argumentHint")
+            detail := _s(cm, "description") + (hint != "" ? "  " + hint : "")
+            out.append([name, detail])
+            if cm.has("aliases") and type(cm["aliases"]) == "List" {
+                for a in cm["aliases"] { out.append([String(a), detail]) }
+            }
+        }
+        self.commands = out
+        if self.opened { self.ext.view_patch(VIEW, "prompt", props={"completions": out}) }
+    }
+
+    --- Claude Code stopped (a new chat, another conversation, the IDE closing). ---
+    define stop(self) -> void {
+        if self.proc == null { return }
+        try {
+            self.proc.close_stdin()
+            if not self.proc.wait_for(1500) { self.proc.kill() }
+        } catch (e: Exception) {
+        }
+        self.proc = null
+        self.busy = false
+    }
+
+    define _write(self, m: Map) -> void {
+        if self.proc == null { return }
+        try {
+            self.proc.write(json.dumps(m) + "\n")
+        } catch (e: Exception) {
+            self.ext.log("chat: can't write to claude: " + e.message)
+        }
+    }
+
+    --- Stop: what it's doing interrupted (it waits for the next message). ---
+    define interrupt(self) -> void {
+        self._write({"type": "control_request", "request_id": self._key("stop"), "request": {"subtype": "interrupt"}})
+        self._set_status("Stopping...")
+    }
+
+    --- A new conversation: the transcript and the counts cleared, Claude Code started fresh with the next message. ---
+    define new_chat(self) -> void {
+        self.stop()
+        self.session = ""
+        self.resume = ""
+        self._clear()
+        self.render()
+        self.start()
+    }
+
+    define _clear(self) -> void {
+        self._messages = []
+        self._asks = {}
+        self._tools = {}
+        self._stream_key = ""
+        self._stream_text = ""
+        self.added = 0
+        self.removed = 0
+        self.changed = []
+        self._status = ""
+        self.busy = false
+    }
+
+    --- The clock: a past conversation picked, shown, and continued. ---
+    define pick_session(self) -> void {
+        home := sys.env("HOME")
+        dir := sessions_dir(home, self.ext.folder)
+        if home == "" or not fs.is_dir(dir) {
+            self.ext.message("No past conversations in this folder")
+            return
+        }
+        found := []
+        for x in fs.list_dir(dir) {
+            name := String(x)
+            if not name.endswith(".jsonl") { continue }
+            path := fs.join(dir, name)
+            found.append([fs.mtime(path), path])
+        }
+        found.sort(fn(a, b) { return Int(b[0]) - Int(a[0]) })
+        items := []
+        paths := []
+        for x in found {
+            f: List = x
+            title := session_title(String(f[1]))
+            if title == "" { continue }
+            items.append(title)
+            paths.append(String(f[1]))
+            if items.length() >= 30 { break }
+        }
+        if items.length() == 0 {
+            self.ext.message("No past conversations in this folder")
+            return
+        }
+        i := self.ext.pick("A past conversation", items)
+        if i < 0 { return }
+        self.load_session(String(paths[i]))
+    }
+
+    --- The conversation in `path` (a .jsonl) shown; the next message continues it. ---
+    define load_session(self, path: String) -> void {
+        self.stop()
+        self._clear()
+        name := fs.basename(path)
+        self.resume = name.substring(0, name.length() - 6)
+        self.session = self.resume
+        for x in read_session(path) {
+            m: List = x
+            role := String(m[0])
+            if role == "user" {
+                self._messages.append(self.user_node(String(m[1])))
+            } elif role == "assistant" {
+                self._messages.append({"kind": "markdown", "key": self._key("a"), "text": String(m[1])})
+            } else {
+                self._messages.append(self._tool_line(self._key("t"), String(m[1]), "", "success"))
+            }
+        }
+        self.render()
+        self.start()
+    }
+
+    --- +N -M: the files its edits changed, one picked and opened. ---
+    define pick_changed(self) -> void {
+        if self.changed.length() == 0 {
+            self.ext.message("Nothing changed in this chat yet")
+            return
+        }
+        i := self.ext.pick("A file this chat changed", self.changed)
+        if i >= 0 { self.ext.open(String(self.changed[i])) }
+    }
+
+    // ----- what Claude Code says -----
+
+    --- Its output read (the extension's timer): each finished line handled. ---
+    define pump(self) -> void {
+        if self.proc == null { return }
+        chunk := ""
+        try {
+            chunk = self.proc.read_now()
+            err := self.proc.read_err_now()
+            if err != "" {
+                self._err = (self._err + err)
+                if self._err.length() > 4000 { self._err = self._err.substring(self._err.length() - 4000, self._err.length()) }
+            }
+        } catch (e: Exception) {
+        }
+        if chunk != "" {
+            self._buf = self._buf + chunk
+            while self._buf.contains("\n") {
+                at := self._buf.find("\n")
+                line := self._buf.substring(0, at)
+                self._buf = self._buf.substring(at + 1, self._buf.length())
+                if line.trim() != "" { self.line(line) }
+            }
+        }
+        self._flush_stream()
+        if chunk == "" and self.proc != null and self.proc.done() {
+            code := self.proc.wait()
+            self.proc = null
+            self.resume = self.session                         // (the next message: the same conversation)
+            if self.busy or code != 0 {
+                why := self._err.trim()
+                self.add({"kind": "text", "key": self._key("e"), "color": "error",
+                          "text": "Claude Code stopped (exit " + String(code) + ")" + (why != "" ? ": " + why : "")})
+            }
+            self.busy = false
+            self._set_footer()
+        }
+    }
+
+    // The streaming text to the view (at most each pump: not each piece).
+    define _flush_stream(self) -> void {
+        if not self._stream_dirty or self._stream_key == "" { return }
+        self._stream_dirty = false
+        self.ext.view_patch(VIEW, self._stream_key, props={"text": self._stream_text})
+    }
+
+    --- One line of its stream-json output. ---
+    define line(self, text: String) -> void {
+        m: Any = null
+        try {
+            m = json.parse(text)
+        } catch (e: Exception) {
+            self.ext.log("chat: not JSON: " + text.substring(0, 200))
+            return
+        }
+        if type(m) != "Map" { return }
+        mm: Map = m
+        kind := _s(mm, "type")
+        if kind == "system" {
+            if _s(mm, "subtype") == "init" {
+                self.session = _s(mm, "session_id")
+                model := _s(mm, "model")
+                if model != "" { self._set_status(model) }
+            }
+        } elif kind == "stream_event" {
+            if mm.has("event") and type(mm["event"]) == "Map" { self._stream_event(mm["event"]) }
+        } elif kind == "assistant" {
+            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null { return }     // (a subagent's)
+            if mm.has("message") and type(mm["message"]) == "Map" { self._assistant(mm["message"]) }
+        } elif kind == "user" {
+            if mm.has("message") and type(mm["message"]) == "Map" { self._tool_results(mm["message"]) }
+        } elif kind == "result" {
+            self._flush_stream()
+            self._stream_key = ""
+            self.busy = false
+            if mm.has("is_error") and mm["is_error"] == true and _s(mm, "subtype") != "success" {
+                self.add({"kind": "text", "key": self._key("e"), "color": "error", "text": _s(mm, "result") != "" ? _s(mm, "result") : "It stopped: " + _s(mm, "subtype")})
+            }
+            self._status = ""
+            self._set_footer()
+        } elif kind == "control_request" {
+            self._control(mm)
+        } elif kind == "control_response" {
+            r: Map = mm.has("response") and type(mm["response"]) == "Map" ? mm["response"] : {}
+            if _s(r, "request_id") == "init" and r.has("response") and type(r["response"]) == "Map" { self._initialized(r["response"]) }
+        }
+    }
+
+    define _stream_event(self, ev: Map) -> void {
+        if ev.has("parent_tool_use_id") and ev["parent_tool_use_id"] != null { return }
+        t := _s(ev, "type")
+        if t == "content_block_delta" and ev.has("delta") and type(ev["delta"]) == "Map" {
+            d: Map = ev["delta"]
+            if _s(d, "type") == "text_delta" {
+                if self._stream_key == "" {
+                    self._stream_key = self._key("a")
+                    self._stream_text = ""
+                    self.add({"kind": "markdown", "key": self._stream_key, "text": ""})
+                }
+                self._stream_text = self._stream_text + _s(d, "text")
+                self._stream_dirty = true
+            }
+        } elif t == "content_block_stop" or t == "message_stop" {
+            self._flush_stream()
+        }
+    }
+
+    --- A whole assistant message: its text (as streamed, or new), its tool uses as lines. ---
+    define _assistant(self, msg: Map) -> void {
+        if not msg.has("content") or type(msg["content"]) != "List" { return }
+        for b in msg["content"] {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            bt := _s(bm, "type")
+            if bt == "text" {
+                text := _s(bm, "text")
+                if self._stream_key != "" {
+                    self._stream_text = text
+                    self._stream_dirty = true
+                    self._flush_stream()
+                    self._stream_key = ""
+                } elif text.trim() != "" {
+                    self.add({"kind": "markdown", "key": self._key("a"), "text": text})
+                }
+            } elif bt == "tool_use" {
+                self._flush_stream()
+                self._stream_key = ""
+                name := _s(bm, "name")
+                input: Map = bm.has("input") and type(bm["input"]) == "Map" ? bm["input"] : {}
+                key := self._key("t")
+                id := _s(bm, "id")
+                old := ""
+                if name == "Write" {
+                    p := _s(input, "file_path")
+                    try {
+                        if p != "" and fs.is_file(p) { old = fs.read_text(p) }
+                    } catch (e: Exception) {
+                    }
+                }
+                self._tools[id] = [key, name, input, edit_counts(name, input, old)]
+                self.add(self._tool_line(key, name, tool_summary(name, input), "muted"))
+            }
+        }
+    }
+
+    define _tool_line(self, key: String, name: String, summary: String, dot: String) -> Map {
+        return {"kind": "text", "key": key, "spans": [{"text": "● ", "color": dot}, {"text": name, "weight": "semibold"},
+                                                       {"text": summary != "" ? "  " + summary : "", "color": "muted"}]}
+    }
+
+    --- The tools' results: each one's line marked done (green) or failed (red); an edit's lines counted. ---
+    define _tool_results(self, msg: Map) -> void {
+        if not msg.has("content") or type(msg["content"]) != "List" { return }
+        for b in msg["content"] {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            if _s(bm, "type") != "tool_result" { continue }
+            id := _s(bm, "tool_use_id")
+            if not self._tools.has(id) { continue }
+            tool: List = self._tools[id]
+            failed := bm.has("is_error") and bm["is_error"] == true
+            name := String(tool[1])
+            input: Map = tool[2]
+            self.ext.view_patch(VIEW, String(tool[0]), props={"spans": [{"text": "● ", "color": failed ? "error" : "success"},
+                                                                          {"text": name, "weight": "semibold"},
+                                                                          {"text": "  " + tool_summary(name, input), "color": "muted"}]})
+            counts: List = tool[3]
+            if not failed and (Int(counts[0]) > 0 or Int(counts[1]) > 0) {
+                self.added = self.added + Int(counts[0])
+                self.removed = self.removed + Int(counts[1])
+                p := _s(input, "file_path")
+                if p != "" and self.changed.count(p) == 0 { self.changed.append(p) }
+                self._set_header()
+            }
+        }
+    }
+
+    --- What it asks the host: permission for a tool (a card), else answered "not supported". ---
+    define _control(self, m: Map) -> void {
+        id := _s(m, "request_id")
+        req: Map = m.has("request") and type(m["request"]) == "Map" ? m["request"] : {}
+        if _s(req, "subtype") != "can_use_tool" {
+            self._write({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "not supported by Quirk IDE"}})
+            return
+        }
+        name := _s(req, "tool_name")
+        input: Map = req.has("input") and type(req["input"]) == "Map" ? req["input"] : {}
+        key := self._key("p")
+        self._asks[id] = [name, input, key]
+        self._flush_stream()
+        self._stream_key = ""
+        buttons := [{"kind": "button", "key": "allow:" + id, "text": "Allow", "style": "primary"},
+                    {"kind": "button", "key": "deny:" + id, "text": "Deny"}]
+        if name == "Edit" or name == "MultiEdit" or name == "Write" {
+            buttons.append({"kind": "button", "key": "diff:" + id, "text": "View changes", "style": "ghost"})
+        }
+        what := _s(req, "description") != "" ? _s(req, "description") : tool_summary(name, input)
+        self.add({"kind": "box", "key": key, "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 8,
+                  "children": [{"kind": "text", "spans": [{"text": "Allow " , "color": "muted"}, {"text": name, "weight": "semibold"},
+                                                          {"text": "?", "color": "muted"}]},
+                               {"kind": "text", "text": what, "color": "muted"},
+                               {"kind": "row", "spacing": 6, "children": buttons}]})
+        self._set_status("Waiting for you")
+    }
+
+    --- Allow / Deny on a permission card: Claude Code told, the card says what was decided. ---
+    define answer(self, id: String, allowed: Bool) -> void {
+        if not self._asks.has(id) { return }
+        ask: List = self._asks[id]
+        self._asks.remove(id)
+        name := String(ask[0])
+        input: Map = ask[1]
+        if allowed {
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                                   "response": {"behavior": "allow", "updatedInput": input}}})
+        } else {
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                                   "response": {"behavior": "deny", "message": "The user said no."}}})
+        }
+        self.ext.view_patch(VIEW, String(ask[2]), props={"border": "border"},
+                            children=[{"kind": "text", "spans": [{"text": allowed ? "Allowed " : "Denied ", "color": allowed ? "success" : "error"},
+                                                                 {"text": name, "weight": "semibold"},
+                                                                 {"text": "  " + tool_summary(name, input), "color": "muted"}]}])
+        self._set_status("")
+    }
+
+    --- View changes: an edit it asks to make, as a diff tab. ---
+    define show_change(self, id: String) -> void {
+        if not self._asks.has(id) { return }
+        ask: List = self._asks[id]
+        name := String(ask[0])
+        input: Map = ask[1]
+        path := _s(input, "file_path")
+        old := ""
+        try {
+            if path != "" and fs.is_file(path) { old = fs.read_text(path) }
+        } catch (e: Exception) {
+        }
+        new := old
+        if name == "Write" {
+            new = _s(input, "content")
+        } elif name == "Edit" {
+            new = _replace(old, _s(input, "old_string"), _s(input, "new_string"), input.has("replace_all") and input["replace_all"] == true)
+        } elif name == "MultiEdit" and input.has("edits") and type(input["edits"]) == "List" {
+            for e in input["edits"] {
+                if type(e) != "Map" { continue }
+                em: Map = e
+                new = _replace(new, _s(em, "old_string"), _s(em, "new_string"), em.has("replace_all") and em["replace_all"] == true)
+            }
+        }
+        self.ext.diff(fs.basename(path) + " (Claude's change)", old, new)
+    }
+}
+
+define _replace(text: String, old: String, new: String, all: Bool) -> String {
+    if old == "" { return text }
+    if all { return text.replace(old, new) }
+    at := text.find(old)
+    if at < 0 { return text }
+    return text.substring(0, at) + new + text.substring(at + old.length(), text.length())
+}

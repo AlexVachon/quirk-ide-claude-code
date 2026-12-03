@@ -3,8 +3,10 @@
 // 127.0.0.1 (src/ws.qk) speaks MCP to the CLI; ~/.claude/ide/<port>.lock
 // tells the CLI where it is (and its token). The CLI then sees the
 // selection, @-mentions files, opens its edits as diffs to accept or
-// reject, reads the Problems. "Claude Code: Open" runs `claude` in a
-// terminal tab, told the port (CLAUDE_CODE_SSE_PORT) so it connects.
+// reject, reads the Problems. "Claude Code: Open" shows the chat beside
+// the current file (src/chat.qk: `claude -p` in stream-json, drawn by the
+// IDE as a view) — or, with the useTerminal setting, runs `claude` in a
+// terminal tab; either is told the port (CLAUDE_CODE_SSE_PORT).
 use sys
 use fs
 use process
@@ -13,12 +15,14 @@ use encoding.json
 use extension
 from src.ws use { WsServer }
 from src.mcp use { tools, diagnostics_for, selection_params, text_result, file_url }
+from src.chat use { Chat, VIEW }
 
 struct Claude {
     ext: extension.Extension
     ws: WsServer
     lock: String             // the lock file written ("": none)
     selection: Map           // the last selection_changed's params (null: none yet)
+    chat: Chat               // the chat view (null: not opened yet)
     _logged: Int
 
     define __init(self, ext: extension.Extension) -> void {
@@ -26,6 +30,7 @@ struct Claude {
         self.ws = null
         self.lock = ""
         self.selection = null
+        self.chat = null
         self._logged = 0
     }
 
@@ -40,6 +45,7 @@ struct Claude {
 
     --- The server down, the lock file gone. ---
     define stop(self) -> void {
+        if self.chat != null { self.chat.stop() }
         if self.lock != "" and fs.exists(self.lock) { fs.remove(self.lock) }
         self.lock = ""
         if self.ws != null { self.ws.close() }
@@ -65,6 +71,7 @@ struct Claude {
 
     // What the server's tasks got: handled (the extension's timer).
     define pump(self) -> void {
+        if self.chat != null { self.chat.pump() }
         while self.ws.log.length() > 0 { self.ext.log(String(_take(self.ws.log))) }
         while self.ws.events.length() > 0 {
             e := String(_take(self.ws.events))
@@ -211,6 +218,7 @@ struct Claude {
         end: List = p["end"]
         self.selection = selection_params({"path": p["path"], "text": p["text"], "start": start, "end": end})
         self.tell_selection()
+        if self.chat != null { self.chat.saw(p) }
     }
 
     --- Claude Code: Insert At-Mention — the file (and the lines selected) into the prompt. ---
@@ -236,11 +244,23 @@ struct Claude {
         self.send({"jsonrpc": "2.0", "method": "at_mentioned", "params": params})
     }
 
-    --- Claude Code: Open — `claude` in a terminal tab, told where the IDE is. ---
+    --- Claude Code: Open — the chat beside the current file (useTerminal: `claude` in a terminal tab), told where the IDE is. ---
     define open(self) -> void {
         command := ["claude"]
-        if self.ext.settings.has("command") { command = String(self.ext.settings["command"]).split(" ") }
-        self.ext.terminal("Claude Code", command, env={"CLAUDE_CODE_SSE_PORT": String(self.ws.port), "ENABLE_IDE_INTEGRATION": "true"})
+        if self.ext.settings.has("command") and String(self.ext.settings["command"]).trim() != "" {
+            command = []
+            for w in String(self.ext.settings["command"]).trim().split(" ") {
+                if String(w) != "" { command.append(String(w)) }
+            }
+        }
+        env := {"CLAUDE_CODE_SSE_PORT": String(self.ws.port), "ENABLE_IDE_INTEGRATION": "true"}
+        if self.ext.settings.has("useTerminal") and self.ext.settings["useTerminal"] == true {
+            self.ext.terminal("Claude Code", command, env=env)
+            return
+        }
+        if self.chat == null { self.chat = Chat(self.ext, command, env) }
+        self.chat.command = command
+        self.chat.open()
     }
 }
 
@@ -270,6 +290,7 @@ define main() -> void {
     ext.command("claude.open", fn(args) { claude.open() })
     ext.command("claude.mention", fn(args) { claude.mention() })
     ext.on("editor/selection", fn(p) { claude.selected(p) })
+    ext.on_view(VIEW, fn(e) { if claude.chat != null { claude.chat.event(e) } })
     ext.on("folder/changed", fn(p) {
         m: Map = p
         ext.folder = String(m["folder"])
