@@ -7,6 +7,7 @@
 // added and removed (click: the files), past conversations, a new one.
 use sys
 use fs
+use io
 use process
 use encoding.json
 use extension
@@ -93,8 +94,14 @@ A past conversation's messages from its .jsonl: [role, text] each —
 "Name summary"); and its first prompt (the title).
 ---
 define read_session(path: String) -> List {
+    got := file_lines(path)
+    return session_messages(got[0])
+}
+
+--- The messages in a conversation's .jsonl lines (as read_session). ---
+define session_messages(lines: List) -> List {
     out := []
-    for l in fs.read_text(path).split("\n") {
+    for l in lines {
         line := String(l).trim()
         if line == "" { continue }
         m: Any = null
@@ -135,9 +142,64 @@ define read_session(path: String) -> List {
     return out
 }
 
---- The first thing typed in a past conversation (its title in the list), "" if none. ---
+---
+A file's lines read in pieces, so a big one (a long conversation's .jsonl
+runs to hundreds of MB) isn't in memory whole: the first ones (`bytes` >
+0: about that many bytes' worth — its title), or only the last `last`
+(`last` > 0 — what's shown). [lines, cut] — cut: some left out.
+---
+define file_lines(path: String, bytes: Int = 0, last: Int = 0) -> List {
+    f := io.File(path, "rb")
+    if not f.is_open { return [[], false] }
+    lines := []
+    rest := ""
+    read := 0
+    cut := false
+    while true {
+        piece := f.read_some(1048576)
+        if piece == "" { break }
+        read = read + piece.length()
+        parts := (rest + piece).split("\n")
+        rest = String(parts[parts.length() - 1])
+        i := 0
+        while i < parts.length() - 1 {
+            lines.append(parts[i])
+            i = i + 1
+        }
+        if last > 0 and lines.length() > last * 2 {
+            lines = _last(lines, last)
+            cut = true
+        }
+        if bytes > 0 and read >= bytes {
+            cut = true
+            rest = ""                                          // (a line cut off)
+            break
+        }
+    }
+    f.close()
+    if rest != "" { lines.append(rest) }
+    if last > 0 and lines.length() > last {
+        lines = _last(lines, last)
+        cut = true
+    }
+    return [lines, cut]
+}
+
+--- The last `n` of `l`. ---
+define _last(l: List, n: Int) -> List {
+    out := []
+    i := l.length() > n ? l.length() - n : 0
+    while i < l.length() {
+        out.append(l[i])
+        i = i + 1
+    }
+    return out
+}
+
+--- The first thing typed in a past conversation (its title in the list), "" if none: read from its first 2 MB. ---
 define session_title(path: String) -> String {
-    for x in read_session(path) {
+    got := file_lines(path, bytes=2097152)
+    for x in session_messages(got[0]) {
         m: List = x
         if String(m[0]) == "user" {
             t := String(m[1]).replace("\n", " ").trim()
@@ -685,7 +747,14 @@ struct Chat {
         name := fs.basename(path)
         self.resume = name.substring(0, name.length() - 6)
         self.session = self.resume
-        for x in read_session(path) {
+        // (a long one: its last lines read, its last messages shown)
+        got := file_lines(path, last=4000)
+        msgs := session_messages(got[0])
+        if got[1] == true or msgs.length() > 300 {
+            msgs = _last(msgs, 300)
+            self._messages.append({"kind": "text", "key": self._key("t"), "text": "Earlier messages aren't shown. Claude still has them.", "color": "muted"})
+        }
+        for x in msgs {
             m: List = x
             role := String(m[0])
             if role == "user" {

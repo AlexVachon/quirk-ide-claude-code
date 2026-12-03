@@ -352,6 +352,19 @@ check(wait_view(lambda r: any(t == "You said: **no edit**" for t in texts(r))), 
 argv = json.load(open(os.path.join(work, "argv.json")))
 check(argv[argv.index("--resume") + 1] == "old-one", "history: claude --resume old-one")
 
+# A long past conversation (its file read in pieces): titled from its start, its last messages shown.
+with open(os.path.join(proj, "big-one.jsonl"), "w") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "a long one"}}) + "\n")
+    pad = "x" * 3000
+    for i in range(5000):
+        f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "answer %d %s" % (i, pad)}]}}) + "\n")
+answers["input/pick"] = lambda p: next((i for i, it in enumerate(p["items"]) if it[0] == "a long one"), -1)
+view_event("history", "click")
+check(wait_view(lambda r: any(t.startswith("answer 4999 ") for t in texts(r))), "a long one: its last message shown")
+shown = [t for t in texts(view["root"]) if t.startswith("answer ")]
+check(len(shown) == 300 and shown[0].startswith("answer 4700 "), "a long one: its last 300 messages (%d)" % len(shown))
+check(any(t.startswith("Earlier messages aren't shown") for t in texts(view["root"])), "a long one: the earlier ones noted")
+
 # New conversation: the transcript emptied.
 view_event("new", "click")
 check(wait_view(lambda r: not any("Two is 2." in t for t in texts(r)) and find(r, "empty") is not None), "new chat: the transcript emptied")
