@@ -234,7 +234,7 @@ view = {"root": None}
 def find(n, key):
     if not isinstance(n, dict): return None
     if n.get("key") == key: return n
-    for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []):
         f = find(c, key)
         if f: return f
     return None
@@ -257,7 +257,7 @@ def texts(n):
     out = []
     if "text" in n: out.append(str(n["text"]))
     if "spans" in n: out.append("".join(s["text"] for s in n["spans"]))
-    for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []):
         out += texts(c)
     return out
 
@@ -316,6 +316,21 @@ check(len(content) == 1 and content[0]["text"] == "again", "the chip off: no fil
 view_event("context", "click")
 ide_send({"jsonrpc": "2.0", "method": "editor/selection", "params": {"path": "/work/b.qk", "start": [0, 0], "end": [0, 0], "text": ""}})
 check(open(os.path.join(work, "a.txt")).read() == "uno\ndos\ntwo\n", "denied: the file left alone")
+
+# @-mentions: each file told (a range: its lines); Insert At-Mention into the chat's prompt.
+os.makedirs(os.path.join(work, "sub"), exist_ok=True)
+open(os.path.join(work, "sub", "b.txt"), "w").write("x\ny\nz\n")
+view_event("prompt", "submit", "no edit: compare @a.txt and @sub/b.txt#L2-3, not @nope.txt")
+check(wait_view(lambda r: any(t == "You said: **no edit: compare @a.txt and @sub/b.txt#L2-3, not @nope.txt**" for t in texts(r))), "a message with @-mentions answered")
+content = json.load(open(os.path.join(work, "content.json")))
+notes = [c["text"] for c in content if c["text"].startswith("<ide_mention>")]
+check(len(notes) == 2 and ("the file " + os.path.join(work, "a.txt")) in notes[0], "@a.txt: the file told")
+check("the lines 2 to 3 of " + os.path.join(work, "sub", "b.txt") + ":\ny\nz</ide_mention>" in notes[1], "@sub/b.txt#L2-3: its lines told")
+check(content[-1]["text"].startswith("no edit: compare"), "the message itself last")
+mention = ide_request("command/run", {"id": "claude.mention", "args": None})
+check(pump(lambda: any(m == "view/patch" and p["key"] == "prompt" and p.get("props", {}).get("insert") == "@/work/a.qk#L2 " for m, p in seen), 10),
+      "Insert At-Mention with the chat open: @file#L2 into its prompt")
+check(find(view["root"], "prompt").get("mentions") is True, "the prompt takes @-mentions")
 
 # History: a past conversation picked, shown, continued with --resume.
 proj = os.path.join(home, ".claude", "projects", "".join(c if c.isalnum() else "-" for c in work))

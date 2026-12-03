@@ -15,13 +15,18 @@ CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
   (`main.qk:3-7`); click it to stop sending it.
 - Type `/` for Claude Code's slash commands (its own, your skills and
   plugins'), with what each does: Up / Down, then Tab or Enter.
+- Type `@` to mention files, as many as you like: it lists the folder's
+  files (the ones Ctrl+P finds), typing narrows them, Tab or Enter puts
+  `@src/main.qk` in. `@file#L3-7` means those lines. Each mention tells
+  Claude the file's full path, and the lines themselves for a range.
 - The chat's header: **+N -M** (the lines its edits added and removed;
   click it for the files), the clock (a past conversation in this folder,
   shown and continued) and ⊕ (a new conversation). **Stop** interrupts it.
 - Claude sees the file and the selection you're on: select some lines and
   ask about "this".
 - **Claude Code: Insert At-Mention** (Ctrl+Alt+K) puts `@file#L3-7` for the
-  lines you've selected into Claude's prompt.
+  lines you've selected into the chat's prompt (with the chat open), or
+  tells a terminal Claude.
 - Claude's edits open as a diff tab with **Accept** and **Reject** buttons.
   You can change the proposed side before accepting. Saving it (Ctrl+S) also
   accepts. Closing the tab rejects.
@@ -36,7 +41,8 @@ goes in as user messages, and its permission questions come back as
 `can_use_tool` control requests the cards answer. It starts when the chat
 opens (nothing is sent until you type) and is asked `initialize`, whose
 answer lists the slash commands. A message starts with an
-`<ide_selection>` or `<ide_opened_file>` note when there's a file. The IDE draws the chat:
+`<ide_selection>` or `<ide_opened_file>` note when there's a file, and an
+`<ide_mention>` note for each `@file`. The IDE draws the chat:
 the extension sends it a tree of nodes (`view_set`, `view_patch` in the
 extension library).
 

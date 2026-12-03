@@ -228,6 +228,10 @@ struct Claude {
             self.ext.message("No file open to mention")
             return
         }
+        if self.chat != null and self.chat.opened {
+            self.chat.mention(cur)                                  // (the chat open: into its prompt)
+            return
+        }
         if not self.ws.connected() {
             self.ext.message("Claude Code isn't connected — Claude Code: Open (Ctrl+Escape)")
             return

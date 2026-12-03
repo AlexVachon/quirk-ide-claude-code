@@ -186,6 +186,115 @@ define context_label(place: Map) -> String {
     return name + ":" + String(a) + (b != a ? "-" + String(b) : "")
 }
 
+--- A tool result's text (a String, or [{type: "text", text}]). ---
+define result_text(content: Any) -> String {
+    if content == null { return "" }
+    if type(content) == "String" { return String(content) }
+    out := ""
+    if type(content) == "List" {
+        for b in content {
+            if type(b) == "Map" and _s(b, "type") == "text" { out = out + _s(b, "text") }
+        }
+    }
+    return out
+}
+
+---
+The line under a tool once it's done ("⎿  ..."): how many lines it read,
+an edit's lines, a command's first line of output — or why it failed.
+---
+define result_summary(name: String, content: Any, counts: List, failed: Bool) -> String {
+    text := result_text(content).trim()
+    first := ""
+    for l in text.split("\n") {
+        if String(l).trim() != "" {
+            first = String(l).trim()
+            break
+        }
+    }
+    if first.length() > 120 { first = first.substring(0, 117) + "..." }
+    if failed { return first != "" ? first : "Failed" }
+    if name == "Read" { return "Read " + String(line_count(text)) + " lines" }
+    if name == "Edit" or name == "MultiEdit" or name == "Write" {
+        a := Int(counts[0])
+        r := Int(counts[1])
+        return "Added " + String(a) + (a == 1 ? " line" : " lines") + (r > 0 ? ", removed " + String(r) + (r == 1 ? " line" : " lines") : "")
+    }
+    if name == "Grep" or name == "Glob" {
+        n := text == "" ? 0 : line_count(text)
+        return "Found " + String(n) + (n == 1 ? " result" : " results")
+    }
+    if name == "Bash" { return first != "" ? first : "(No output)" }
+    return first
+}
+
+--- "@path " for `cur` ({path, start, end}: the folder's files relative), "#L3-7" for the lines selected. ---
+define mention_text(folder: String, cur: Map) -> String {
+    path := _s(cur, "path")
+    if folder != "" and path.startswith(folder + "/") { path = path.substring(folder.length() + 1, path.length()) }
+    start: List = cur["start"]
+    end: List = cur["end"]
+    out := "@" + path
+    if Int(start[0]) != Int(end[0]) or Int(start[1]) != Int(end[1]) {
+        lines := selected_lines(cur)
+        a := Int(lines[0]) + 1
+        b := Int(lines[1]) + 1
+        out = out + "#L" + String(a) + (b != a ? "-" + String(b) : "")
+    }
+    return out + " "
+}
+
+--- The "@..." words of `text` (each as typed, without the "@"). ---
+define mentions(text: String) -> List {
+    out := []
+    for w in text.replace("\n", " ").split(" ") {
+        word := String(w)
+        if word.length() > 1 and word.startswith("@") and out.count(word.substring(1, word.length())) == 0 { out.append(word.substring(1, word.length())) }
+    }
+    return out
+}
+
+---
+What a message tells Claude about an @-mention `m` ("src/a.qk",
+"src/a.qk#L3-7", relative to `folder` or not): the file it is — the
+lines themselves for a range (400 at most) — or "" when it isn't a file.
+---
+define mention_note(folder: String, m: String) -> String {
+    while m.endswith(",") or m.endswith(".") or m.endswith(")") or m.endswith(":") or m.endswith(";") { m = m.substring(0, m.length() - 1) }
+    path := m
+    range := ""
+    at := m.find("#L")
+    if at >= 0 {
+        path = m.substring(0, at)
+        range = m.substring(at + 2, m.length())
+    }
+    full := path.startswith("/") ? path : fs.join(folder, path)
+    if not fs.is_file(full) { return "" }
+    if range == "" {
+        return "<ide_mention>The user mentioned the file " + full + ". Read it if it helps.</ide_mention>"
+    }
+    first := 0
+    last := 0
+    try {
+        dash := range.find("-")
+        first = Int(dash >= 0 ? range.substring(0, dash) : range)
+        last = dash >= 0 ? Int(range.substring(dash + 1, range.length())) : first
+    } catch (e: Exception) {
+        return "<ide_mention>The user mentioned the file " + full + ".</ide_mention>"
+    }
+    lines := fs.read_text(full).split("\n")
+    if first < 1 { first = 1 }
+    if last > lines.length() { last = lines.length() }
+    if last - first >= 400 { last = first + 399 }
+    picked := []
+    i := first
+    while i <= last {
+        picked.append(String(lines[i - 1]))
+        i = i + 1
+    }
+    return "<ide_mention>The user mentioned the lines " + String(first) + " to " + String(last) + " of " + full + ":\n" + "\n".join(picked) + "</ide_mention>"
+}
+
 struct Chat {
     ext: extension.Extension
     command: List            // how to run claude (the setting, or ["claude"])
@@ -267,11 +376,10 @@ struct Chat {
     define tree(self) -> Map {
         return {"kind": "column", "children": [
             self._header(),
-            {"kind": "scroll", "key": "messages", "follow": true, "children": self._shown()},
-            self._context(),
-            {"kind": "input", "key": "prompt", "lines": 3, "padding": 8, "completions": self.commands,
-             "placeholder": "Ask Claude to edit, explain or fix... (Enter: send, Shift+Enter: new line)"},
-            self._footer()
+            {"kind": "scroll", "key": "messages", "follow": true, "spacing": 12, "children": self._shown()},
+            {"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true,
+             "placeholder": "Ask Claude to edit, explain or fix...   @ for files, / for commands",
+             "toolbar": {"kind": "row", "key": "toolbar", "padding": 4, "spacing": 4, "children": self._toolbar()}}
         ]}
     }
 
@@ -289,8 +397,12 @@ struct Chat {
         return {"kind": "row", "key": "header", "padding": 6, "spacing": 2, "children": kids}
     }
 
-    --- The chip over the prompt: the file (and lines) Claude is told about; clicked, not told. ---
-    define _context(self) -> Map {
+    ---
+    The prompt's toolbar, inside its box: the chip of the file (and lines)
+    Claude is told about — clicked, not told — what it's doing, and the
+    send arrow (Stop while it works).
+    ---
+    define _toolbar(self) -> List {
         kids := []
         label := context_label(self.place)
         if label != "" {
@@ -299,24 +411,30 @@ struct Chat {
                          "spans": [{"text": self.share ? "◉ " : "○ ", "color": self.share ? "accent" : "muted"},
                                    {"text": label, "color": self.share ? "text" : "muted"}]})
         }
-        return {"kind": "row", "key": "context_row", "padding": 0, "spacing": 4, "children": kids}
+        status := self._status != "" ? self._status : (self.busy ? "Working..." : "")
+        kids.append({"kind": "text", "key": "status", "text": status, "color": "muted", "expand": true})
+        if self.busy {
+            kids.append({"kind": "button", "key": "stop", "icon": fs.join(self.ext.path, "icons/stop.png"), "tooltip": "Stop what it's doing"})
+        } else {
+            kids.append({"kind": "button", "key": "send", "style": "primary", "icon": fs.join(self.ext.path, "icons/send.png"), "tooltip": "Send (Enter)"})
+        }
+        return kids
+    }
+
+    define _set_toolbar(self) -> void {
+        if self.opened { self.ext.view_patch(VIEW, "toolbar", children=self._toolbar()) }
+    }
+
+    --- Insert At-Mention (Ctrl+Alt+K) with the chat open: "@file#L3-7 " into its prompt, the chat shown. ---
+    define mention(self, cur: Map) -> void {
+        self.ext.view_open(VIEW, "Claude Code", beside=true)
+        self.ext.view_patch(VIEW, "prompt", props={"insert": mention_text(self.ext.folder, cur)})
     }
 
     --- The IDE's file or selection changed (editor/selection): told with the next message. ---
     define saw(self, p: Map) -> void {
         self.place = {"path": p["path"], "start": p["start"], "end": p["end"], "text": p.has("text") ? p["text"] : ""}
-        if self.opened { self.ext.view_patch(VIEW, "context_row", children=self._context()["children"]) }
-    }
-
-    define _footer(self) -> Map {
-        status := self._status != "" ? self._status : (self.busy ? "Working..." : "")
-        kids := [{"kind": "text", "key": "status", "text": status, "color": "muted", "expand": true}]
-        if self.busy {
-            kids.append({"kind": "button", "key": "stop", "text": "Stop", "tooltip": "Stop what it's doing"})
-        } else {
-            kids.append({"kind": "button", "key": "send", "text": "Send", "style": "primary", "tooltip": "Send (Enter)"})
-        }
-        return {"kind": "row", "key": "footer", "padding": 8, "spacing": 6, "children": kids}
+        self._set_toolbar()
     }
 
     define _shown(self) -> List {
@@ -347,17 +465,14 @@ struct Chat {
         self.ext.view_patch(VIEW, "header", children=self._header()["children"])
     }
 
-    define _set_footer(self) -> void {
-        self.ext.view_patch(VIEW, "footer", children=self._footer()["children"])
-    }
 
     define _set_status(self, s: String) -> void {
         self._status = s
-        self._set_footer()
+        self._set_toolbar()
     }
 
     define user_node(self, text: String) -> Map {
-        return {"kind": "box", "key": self._key("u"), "align": "end", "background": "surface", "border": "border", "radius": 10,
+        return {"kind": "box", "key": self._key("u"), "background": "surface", "border": "border", "radius": 6,
                 "padding": 10, "child": {"kind": "markdown", "text": text}}
     }
 
@@ -381,7 +496,7 @@ struct Chat {
             }
         } elif key == "context" {
             self.share = not self.share
-            self.ext.view_patch(VIEW, "context_row", children=self._context()["children"])
+            self._set_toolbar()
         } elif key == "stop" {
             self.interrupt()
         } elif key == "new" {
@@ -416,12 +531,18 @@ struct Chat {
         content := []
         note := self.share and not text.startswith("/") ? context_note(self.place) : ""     // (a slash command: alone, as typed)
         if note != "" { content.append({"type": "text", "text": note}) }
+        if not text.startswith("/") {
+            for m in mentions(text) {
+                about := mention_note(self.ext.folder, String(m))
+                if about != "" { content.append({"type": "text", "text": about}) }
+            }
+        }
         content.append({"type": "text", "text": text})
         self._write({"type": "user", "message": {"role": "user", "content": content},
                      "parent_tool_use_id": null, "session_id": self.session})
         self.busy = true
         self._status = ""
-        self._set_footer()
+        self._set_toolbar()
     }
 
     --- Claude Code started (`resume`: that conversation). Whether it did. ---
@@ -440,7 +561,7 @@ struct Chat {
         try {
             self.proc = process.spawn(args, cwd=self.ext.folder, env=self.env)
         } catch (e: Exception) {
-            self.add({"kind": "text", "key": self._key("e"), "color": "error", "text": "Couldn't start Claude Code (" + String(self.command[0]) + "): " + e.message})
+            self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error", "text": "Couldn't start Claude Code (" + String(self.command[0]) + "): " + e.message})
             self.proc = null
             return false
         }
@@ -570,9 +691,9 @@ struct Chat {
             if role == "user" {
                 self._messages.append(self.user_node(String(m[1])))
             } elif role == "assistant" {
-                self._messages.append({"kind": "markdown", "key": self._key("a"), "text": String(m[1])})
+                self._messages.append({"kind": "markdown", "key": self._key("a"), "dot": "muted", "text": String(m[1])})
             } else {
-                self._messages.append(self._tool_line(self._key("t"), String(m[1]), "", "success"))
+                self._messages.append(self._tool_line(self._key("t"), String(m[1]), "", "success", ""))
             }
         }
         self.render()
@@ -620,11 +741,11 @@ struct Chat {
             self.resume = self.session                         // (the next message: the same conversation)
             if self.busy or code != 0 {
                 why := self._err.trim()
-                self.add({"kind": "text", "key": self._key("e"), "color": "error",
+                self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
                           "text": "Claude Code stopped (exit " + String(code) + ")" + (why != "" ? ": " + why : "")})
             }
             self.busy = false
-            self._set_footer()
+            self._set_toolbar()
         }
     }
 
@@ -665,10 +786,10 @@ struct Chat {
             self._stream_key = ""
             self.busy = false
             if mm.has("is_error") and mm["is_error"] == true and _s(mm, "subtype") != "success" {
-                self.add({"kind": "text", "key": self._key("e"), "color": "error", "text": _s(mm, "result") != "" ? _s(mm, "result") : "It stopped: " + _s(mm, "subtype")})
+                self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error", "text": _s(mm, "result") != "" ? _s(mm, "result") : "It stopped: " + _s(mm, "subtype")})
             }
             self._status = ""
-            self._set_footer()
+            self._set_toolbar()
         } elif kind == "control_request" {
             self._control(mm)
         } elif kind == "control_response" {
@@ -686,7 +807,7 @@ struct Chat {
                 if self._stream_key == "" {
                     self._stream_key = self._key("a")
                     self._stream_text = ""
-                    self.add({"kind": "markdown", "key": self._stream_key, "text": ""})
+                    self.add({"kind": "markdown", "key": self._stream_key, "dot": "muted", "text": ""})
                 }
                 self._stream_text = self._stream_text + _s(d, "text")
                 self._stream_dirty = true
@@ -711,7 +832,7 @@ struct Chat {
                     self._flush_stream()
                     self._stream_key = ""
                 } elif text.trim() != "" {
-                    self.add({"kind": "markdown", "key": self._key("a"), "text": text})
+                    self.add({"kind": "markdown", "key": self._key("a"), "dot": "muted", "text": text})
                 }
             } elif bt == "tool_use" {
                 self._flush_stream()
@@ -729,14 +850,20 @@ struct Chat {
                     }
                 }
                 self._tools[id] = [key, name, input, edit_counts(name, input, old)]
-                self.add(self._tool_line(key, name, tool_summary(name, input), "muted"))
+                self.add(self._tool_line(key, name, tool_summary(name, input), "muted", ""))
             }
         }
     }
 
-    define _tool_line(self, key: String, name: String, summary: String, dot: String) -> Map {
-        return {"kind": "text", "key": key, "spans": [{"text": "● ", "color": dot}, {"text": name, "weight": "semibold"},
-                                                       {"text": summary != "" ? "  " + summary : "", "color": "muted"}]}
+    ---
+    A tool use on the timeline: its dot (`dot`: muted while it runs, then
+    green or red), its name and what it's about, and under it `result` —
+    "⎿  Read 40 lines" — once it's done.
+    ---
+    define _tool_line(self, key: String, name: String, summary: String, dot: String, result: String, failed: Bool = false) -> Map {
+        kids := [{"kind": "text", "spans": [{"text": name, "weight": "semibold"}, {"text": summary != "" ? "  " + summary : "", "color": "muted"}]}]
+        if result != "" { kids.append({"kind": "text", "spans": [{"text": "⎿  ", "color": "muted"}, {"text": result, "color": failed ? "error" : "muted"}]}) }
+        return {"kind": "column", "key": key, "dot": dot, "spacing": 2, "children": kids}
     }
 
     --- The tools' results: each one's line marked done (green) or failed (red); an edit's lines counted. ---
@@ -752,10 +879,10 @@ struct Chat {
             failed := bm.has("is_error") and bm["is_error"] == true
             name := String(tool[1])
             input: Map = tool[2]
-            self.ext.view_patch(VIEW, String(tool[0]), props={"spans": [{"text": "● ", "color": failed ? "error" : "success"},
-                                                                          {"text": name, "weight": "semibold"},
-                                                                          {"text": "  " + tool_summary(name, input), "color": "muted"}]})
             counts: List = tool[3]
+            line := self._tool_line(String(tool[0]), name, tool_summary(name, input), failed ? "error" : "success",
+                                    result_summary(name, bm.has("content") ? bm["content"] : null, counts, failed), failed)
+            self.ext.view_patch(VIEW, String(tool[0]), props={"dot": line["dot"]}, children=line["children"])
             if not failed and (Int(counts[0]) > 0 or Int(counts[1]) > 0) {
                 self.added = self.added + Int(counts[0])
                 self.removed = self.removed + Int(counts[1])
@@ -786,7 +913,7 @@ struct Chat {
             buttons.append({"kind": "button", "key": "diff:" + id, "text": "View changes", "style": "ghost"})
         }
         what := _s(req, "description") != "" ? _s(req, "description") : tool_summary(name, input)
-        self.add({"kind": "box", "key": key, "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 8,
+        self.add({"kind": "box", "key": key, "dot": "warning", "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 8,
                   "children": [{"kind": "text", "spans": [{"text": "Allow " , "color": "muted"}, {"text": name, "weight": "semibold"},
                                                           {"text": "?", "color": "muted"}]},
                                {"kind": "text", "text": what, "color": "muted"},

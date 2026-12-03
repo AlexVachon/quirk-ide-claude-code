@@ -34,7 +34,7 @@ for line in sys.stdin:
     for piece in ["You said: ", "**" + text + "**"]:
         out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}})
     out({"type": "assistant", "message": {"content": [{"type": "text", "text": "You said: **" + text + "**"}]}})
-    if text == "no edit":
+    if text.startswith("no edit"):
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue
     path = os.path.join(os.getcwd(), "a.txt")
