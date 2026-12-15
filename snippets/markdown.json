@@ -1,0 +1,63 @@
+{
+    "Claude: CLAUDE.md": {
+        "prefix": "claude-md",
+        "description": "CLAUDE.md: what Claude Code reads first in this folder",
+        "body": [
+            "# ${1:Project}",
+            "",
+            "${2:What it is, in a sentence or two.}",
+            "",
+            "## Commands",
+            "",
+            "- Build: `${3:make}`",
+            "- Test: `${4:make test}`",
+            "",
+            "## Conventions",
+            "",
+            "- $0"
+        ]
+    },
+    "Claude: skill (SKILL.md)": {
+        "prefix": "claude-skill",
+        "description": "A skill's SKILL.md (.claude/skills/<name>/SKILL.md)",
+        "body": [
+            "---",
+            "name: ${1:skill-name}",
+            "description: ${2:What it does, and when Claude should use it}",
+            "---",
+            "",
+            "# ${3:Title}",
+            "",
+            "$0"
+        ]
+    },
+    "Claude: slash command": {
+        "prefix": "claude-command",
+        "description": "A slash command (.claude/commands/<name>.md): /<name> runs it",
+        "body": [
+            "---",
+            "description: ${1:What the command does}",
+            "argument-hint: ${2:[what to pass]}",
+            "allowed-tools: ${3:Read, Grep, Bash(git status:*)}",
+            "---",
+            "",
+            "${4:What Claude should do with} \\$ARGUMENTS",
+            "$0"
+        ]
+    },
+    "Claude: subagent": {
+        "prefix": "claude-agent",
+        "description": "A subagent (.claude/agents/<name>.md)",
+        "body": [
+            "---",
+            "name: ${1:agent-name}",
+            "description: ${2:When Claude should hand work to this agent}",
+            "tools: ${3:Read, Grep, Glob}",
+            "model: ${4:inherit}",
+            "---",
+            "",
+            "${5:You are ...}",
+            "$0"
+        ]
+    }
+}

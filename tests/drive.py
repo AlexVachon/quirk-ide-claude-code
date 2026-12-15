@@ -138,7 +138,8 @@ answers["diff/close"] = lambda p: True
 answers["diff/close_all"] = lambda p: 2
 
 fake = os.path.join(here, "tests", "fake_claude.py")
-init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"command": "python3 " + fake}})
+init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"command": "python3 " + fake},
+                                  "environment": {"path": ["/venv-a/bin"], "vars": {"VIRTUAL_ENV": "/venv-a"}}})
 check(init is not None and sorted(init["result"]["commands"]) == ["claude.mention", "claude.open"], "initialize: its commands")
 locks = glob.glob(os.path.join(home, ".claude", "ide", "*.lock"))
 check(len(locks) == 1, "a lock file in ~/.claude/ide")
@@ -290,6 +291,9 @@ check(len(content) == 2 and content[0]["text"].startswith("<ide_selection>The us
 check(any(t == "◉ a.qk:2" for t in texts(view["root"])), "the context chip: a.qk:2")
 argv = json.load(open(os.path.join(work, "argv.json")))
 check("--input-format" in argv and "stream-json" in argv and "--permission-prompt-tool" in argv and "--resume" not in argv, "claude -p in stream-json, permissions asked of the IDE")
+cenv = json.load(open(os.path.join(work, "env.json")))
+check(cenv["VIRTUAL_ENV"] == "/venv-a" and cenv["PATH"].startswith("/venv-a/bin:") and cenv["CLAUDE_CODE_SSE_PORT"] == str(port),
+      "claude runs in the folder's environment (its bin first on PATH, after the login shell's start-up)")
 card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Edit?" in t for t in texts(n)))
 allow = find(card, next(k for k in [c.get("key", "") for c in card["children"][-1]["children"]] if k.startswith("allow:")))
 view_event(allow["key"], "click")
@@ -327,6 +331,16 @@ notes = [c["text"] for c in content if c["text"].startswith("<ide_mention>")]
 check(len(notes) == 2 and ("the file " + os.path.join(work, "a.txt")) in notes[0], "@a.txt: the file told")
 check("the lines 2 to 3 of " + os.path.join(work, "sub", "b.txt") + ":\ny\nz</ide_mention>" in notes[1], "@sub/b.txt#L2-3: its lines told")
 check(content[-1]["text"].startswith("no edit: compare"), "the message itself last")
+
+# Another environment chosen: claude started again with it, the conversation resumed.
+ide_send({"jsonrpc": "2.0", "method": "environment/changed", "params": {"path": ["/q/bin"], "vars": {"QUIRK_HOME": "/q"}}})
+pump(lambda: False, 1.0)
+view_event("prompt", "submit", "no edit: which quirk?")
+check(wait_view(lambda r: any(t == "You said: **no edit: which quirk?**" for t in texts(r))), "after the change: answered")
+argv = json.load(open(os.path.join(work, "argv.json")))
+cenv = json.load(open(os.path.join(work, "env.json")))
+check("--resume" in argv and argv[argv.index("--resume") + 1] == "fake-session", "started again, the same conversation resumed")
+check(cenv["QUIRK_HOME"] == "/q" and cenv["VIRTUAL_ENV"] is None and cenv["PATH"].startswith("/q/bin:"), "with the new environment")
 mention = ide_request("command/run", {"id": "claude.mention", "args": None})
 check(pump(lambda: any(m == "view/patch" and p["key"] == "prompt" and p.get("props", {}).get("insert") == "@/work/a.qk#L2 " for m, p in seen), 10),
       "Insert At-Mention with the chat open: @file#L2 into its prompt")

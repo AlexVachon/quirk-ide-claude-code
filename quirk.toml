@@ -1,7 +1,7 @@
 name          = "claude-code-extension"
-version       = "0.1.0"
+version       = "0.2.0"
 description   = "Claude Code in Quirk IDE"
 quirk-version = ">=7.94.0"
 
 [deps]
-extension = "github.com/AlexVachon/quirk-ide-extension@v0.3.0"
+extension = "github.com/AlexVachon/quirk-ide-extension@v0.4.0"

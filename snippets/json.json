@@ -1,0 +1,38 @@
+{
+    "Claude: hook": {
+        "prefix": "claude-hook",
+        "description": "A hook in .claude/settings.json: a command run on an event",
+        "body": [
+            "\"hooks\": {",
+            "\t\"${1:PostToolUse}\": [",
+            "\t\t{",
+            "\t\t\t\"matcher\": \"${2:Edit|Write}\",",
+            "\t\t\t\"hooks\": [",
+            "\t\t\t\t{ \"type\": \"command\", \"command\": \"${3:make lint}\" }",
+            "\t\t\t]",
+            "\t\t}",
+            "\t]",
+            "}$0"
+        ]
+    },
+    "Claude: permissions": {
+        "prefix": "claude-permissions",
+        "description": "Permissions in .claude/settings.json: what Claude Code may do without asking, and never",
+        "body": [
+            "\"permissions\": {",
+            "\t\"allow\": [\"${1:Bash(make test:*)}\"],",
+            "\t\"deny\": [\"${2:Read(./.env)}\"]",
+            "}$0"
+        ]
+    },
+    "Claude: MCP server": {
+        "prefix": "claude-mcp",
+        "description": "An MCP server in .mcp.json (inside \"mcpServers\")",
+        "body": [
+            "\"${1:name}\": {",
+            "\t\"command\": \"${2:npx}\",",
+            "\t\"args\": [${3:\"-y\", \"package\"}]",
+            "}$0"
+        ]
+    }
+}

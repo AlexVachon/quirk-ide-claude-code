@@ -1,0 +1,50 @@
+// The chat's Claude Code in the folder's environments (Select Interpreter
+// / Select Environment: .venv's python, a Quirk venv's quirk): its Bash
+// tool then runs the same ones as the IDE's terminals and F5. Another one
+// chosen: Claude Code started again with it, the same conversation
+// resumed — now if it's waiting, else once its turn is done.
+use extension
+from .chat use { Chat }
+
+---
+The variables Claude Code runs with: the environments' (`ext.env()`),
+where the IDE is (`ide`: CLAUDE_CODE_SSE_PORT...), and QUIRK_IDE_PATH —
+the environments' folders, put first on PATH again after the login
+shell's start-up (a .bashrc's pyenv would put its shims back in front).
+---
+define chat_env(ext: extension.Extension, ide: Map) -> Map {
+    env := ext.env(ide)
+    dirs: List = ext.environment.has("path") ? ext.environment["path"] : []
+    parts := []
+    for d in dirs { parts.append(String(d)) }
+    if parts.length() > 0 { env["QUIRK_IDE_PATH"] = ":".join(parts) }
+    return env
+}
+
+extend Chat {
+    --- Run with `env` from now on: Claude Code started again with it (resuming) now if idle, else after this turn. ---
+    define use_env(self, env: Map) -> void {
+        self.env = env
+        if self.proc == null { return }                     // (not running: the next message starts it with env)
+        if self.busy {
+            self._env_pending = true
+            return
+        }
+        self._restart_for_env()
+    }
+
+    // A turn ended: an environment chosen meanwhile taken now.
+    define _turn_done(self) -> void {
+        if not self._env_pending { return }
+        self._env_pending = false
+        self._restart_for_env()
+    }
+
+    // Stopped; the next message starts it again with `env`, the conversation resumed.
+    define _restart_for_env(self) -> void {
+        if self.proc == null { return }
+        if self.session != "" { self.resume = self.session }
+        self.stop()
+        self.ext.log("chat: another environment chosen — Claude Code starts again with it (resuming " + self.resume + ")")
+    }
+}

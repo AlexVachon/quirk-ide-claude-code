@@ -1,22 +1,24 @@
-# Claude Code in Quirk IDE: the claude CLI's IDE integration (as VS Code's
-# extension does) — it sees the selection, @-mentions files, shows its
-# edits as diffs to accept or reject, reads the Problems.
-name = "claude-code"
+# Claude Code: a Quirk IDE extension (the extension lib's README: extension.toml).
+# The claude CLI's IDE integration, as VS Code's extension: it sees the
+# selection, @-mentions files, shows its edits as diffs to accept or reject,
+# reads the Problems, and runs in the folder's chosen environment.
+name = "claude-code"                 # its id (settings: "extensions.claude-code.*")
 display_name = "Claude Code"
-version = "0.1.0"
+version = "0.2.0"
 description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
-main = "main.qk"
-where = "workspace"          # where the folder is (a WSL folder: in its distro, where claude runs)
+main = "main.qk"                     # run as: quirk run main.qk (in this folder)
+where = "workspace"                  # where the folder is (a WSL folder: in its distro, where claude runs)
+snippets = ["snippets/markdown.json", "snippets/json.json"]   # claude-md, claude-skill, claude-command, claude-agent; claude-hook, claude-permissions, claude-mcp
 
 [[commands]]
 id = "claude.open"
 title = "Claude Code: Open"
 keys = "Ctrl+Escape"
-menu = "editor/title"        # a button at the right end of the editor tabs' row (as VS Code's)
+menu = "editor/title"                # a button at the right end of the editor tabs' row (as VS Code's)
 icon = "icon.png"
 
 [[commands]]
 id = "claude.mention"
 title = "Claude Code: Insert At-Mention"
 keys = "Ctrl+Alt+K"
-when = "editor"
+when = "editor"                      # (the keys work in an editor)

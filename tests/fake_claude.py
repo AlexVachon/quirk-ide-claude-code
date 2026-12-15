@@ -1,7 +1,8 @@
 # A stand-in for `claude -p --input-format stream-json --output-format
 # stream-json` (the chat's tests): each user message gets streamed text,
 # then an Edit of a.txt it asks permission for (can_use_tool); allowed,
-# the file is changed. Its arguments go to argv.json (to see --resume).
+# the file is changed. Its arguments go to argv.json (to see --resume), its
+# environment's variables that matter to env.json.
 import json, os, sys
 
 def out(m):
@@ -9,6 +10,8 @@ def out(m):
     sys.stdout.flush()
 
 json.dump(sys.argv[1:], open(os.path.join(os.getcwd(), "argv.json"), "w"))
+json.dump({k: os.environ.get(k) for k in ["VIRTUAL_ENV", "QUIRK_HOME", "PATH", "CLAUDE_CODE_SSE_PORT"]},
+          open(os.path.join(os.getcwd(), "env.json"), "w"))
 session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "fake-session"
 started = False
 n = 0

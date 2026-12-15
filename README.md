@@ -32,8 +32,24 @@ CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
   accepts. Closing the tab rejects.
 - Claude can read the Problems panel (`getDiagnostics`), so it sees the
   errors its edit caused.
+- Claude runs in the folder's chosen environment (**Python: Select
+  Interpreter**, **Quirk: Select Environment**): its Bash tool finds the
+  same `python` and `quirk` as your terminals and F5 (the environment's
+  `bin` first on `PATH`, `VIRTUAL_ENV` / `QUIRK_HOME` set). Pick another
+  and the chat's Claude Code starts again with it, the same conversation
+  resumed (after the current turn, if it's working). A terminal Claude
+  (`useTerminal`) gets it when it starts.
+- Snippets for Claude Code's own files. In Markdown: `claude-md` (a
+  CLAUDE.md), `claude-skill` (a skill's SKILL.md), `claude-command` (a slash
+  command in `.claude/commands`), `claude-agent` (a subagent in
+  `.claude/agents`). In JSON: `claude-hook` and `claude-permissions`
+  (`.claude/settings.json`), `claude-mcp` (a server in `.mcp.json`).
 
 ## How it works
+
+It's laid out as **Extensions: New Extension...** makes one (its
+`extension.toml` explains each key), so it's also the bigger example of
+an extension: commands, a view of its own, snippets, the environment.
 
 The chat (`src/chat.qk`) runs `claude -p --input-format stream-json
 --output-format stream-json --permission-prompt-tool stdio`: what you type

@@ -16,6 +16,7 @@ use extension
 from src.ws use { WsServer }
 from src.mcp use { tools, diagnostics_for, selection_params, text_result, file_url }
 from src.chat use { Chat, VIEW }
+from src.chat_env use { chat_env }
 
 struct Claude {
     ext: extension.Extension
@@ -257,14 +258,25 @@ struct Claude {
                 if String(w) != "" { command.append(String(w)) }
             }
         }
-        env := {"CLAUDE_CODE_SSE_PORT": String(self.ws.port), "ENABLE_IDE_INTEGRATION": "true"}
+        env := self._claude_env()
         if self.ext.settings.has("useTerminal") and self.ext.settings["useTerminal"] == true {
             self.ext.terminal("Claude Code", command, env=env)
             return
         }
         if self.chat == null { self.chat = Chat(self.ext, command, env) }
         self.chat.command = command
+        self.chat.env = env
         self.chat.open()
+    }
+
+    --- What claude runs with: where the IDE is, in the folder's chosen environments (chat_env.qk). ---
+    define _claude_env(self) -> Map {
+        return chat_env(self.ext, {"CLAUDE_CODE_SSE_PORT": String(self.ws.port), "ENABLE_IDE_INTEGRATION": "true"})
+    }
+
+    --- Another environment chosen in the IDE: the chat's Claude Code started again with it (a terminal's: the next one). ---
+    define environment_changed(self) -> void {
+        if self.chat != null { self.chat.use_env(self._claude_env()) }
     }
 }
 
@@ -295,7 +307,8 @@ define main() -> void {
     ext.command("claude.mention", fn(args) { claude.mention() })
     ext.on("editor/selection", fn(p) { claude.selected(p) })
     ext.on_view(VIEW, fn(e) { if claude.chat != null { claude.chat.event(e) } })
-    ext.on("folder/changed", fn(p) {
+    ext.on("environment/changed", fn(p) { claude.environment_changed() })
+ext.on("folder/changed", fn(p) {
         m: Map = p
         ext.folder = String(m["folder"])
         if claude.ws != null { claude.write_lock() }

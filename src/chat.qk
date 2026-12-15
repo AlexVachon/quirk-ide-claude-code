@@ -11,6 +11,7 @@ use io
 use process
 use encoding.json
 use extension
+use .chat_env
 
 VIEW := "claude.chat"
 
@@ -382,6 +383,7 @@ struct Chat {
     place: Map               // where the user is: {path, start, end, text} — the file and selection last seen (null: none)
     share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
     commands: List           // its slash commands: [name, description] each (from its initialize answer)
+    _env_pending: Bool       // another environment chosen during a turn: started again after it (chat_env.qk)
 
     define __init(self, ext: extension.Extension, command: List, env: Map) -> void {
         self.ext = ext
@@ -408,6 +410,7 @@ struct Chat {
         self.place = null
         self.share = true
         self.commands = []
+        self._env_pending = false
     }
 
     // ----- the view -----
@@ -616,7 +619,8 @@ struct Chat {
         if self.resume != "" { args.append_all(["--resume", self.resume]) }
         if fs.exists("/bin/bash") and not self.command[0].contains("/") {
             // (a login shell's PATH: where nvm put claude)
-            wrapped := ["/bin/bash", "-lic", "exec \"$@\"", "claude-chat"]
+            // (QUIRK_IDE_PATH: the chosen environments' folders first again, after .bashrc — chat_env.qk)
+            wrapped := ["/bin/bash", "-lic", "[ -n \"\$QUIRK_IDE_PATH\" ] && export PATH=\"\$QUIRK_IDE_PATH:\$PATH\"; exec \"$@\"", "claude-chat"]
             wrapped.append_all(args)
             args = wrapped
         }
@@ -859,6 +863,7 @@ struct Chat {
             }
             self._status = ""
             self._set_toolbar()
+            self._turn_done()
         } elif kind == "control_request" {
             self._control(mm)
         } elif kind == "control_response" {
