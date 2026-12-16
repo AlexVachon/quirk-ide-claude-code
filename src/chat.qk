@@ -199,9 +199,9 @@ define _last(l: List, n: Int) -> List {
     return out
 }
 
---- The first thing typed in a past conversation (its title in the list), "" if none: read from its first 2 MB. ---
+--- The first thing typed in a past conversation (its title in the list), "" if none: read from its first 256 KB. ---
 define session_title(path: String) -> String {
-    got := file_lines(path, bytes=2097152)
+    got := file_lines(path, bytes=262144)
     for x in session_messages(got[0]) {
         m: List = x
         if String(m[0]) == "user" {
@@ -612,6 +612,7 @@ struct Chat {
         if text.trim() == "" { return }
         if self.prompts == null { self.prompts = [] }
         if self.prompts.length() == 0 or String(self.prompts[self.prompts.length() - 1]) != text { self.prompts.append(text) }   // (the view built again: still in its Up / Down)
+        self.remember_prompt(text)
         self.add(self.user_node(text))
         if self.proc == null and not self.start() { return }
         content := []

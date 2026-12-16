@@ -352,6 +352,9 @@ os.makedirs(proj, exist_ok=True)
 with open(os.path.join(proj, "old-one.jsonl"), "w") as f:
     f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "what is two?"}}) + "\n")
     f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two is 2."}]}}) + "\n")
+with open(os.path.join(home, ".claude", "history.jsonl"), "w") as f:
+    f.write(json.dumps({"display": "typed in the terminal", "project": work, "timestamp": 1}) + "\n")
+    f.write(json.dumps({"display": "elsewhere", "project": "/other", "timestamp": 2}) + "\n")
 with open(os.path.join(proj, "gone-one.jsonl"), "w") as f:
     f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "delete me later"}}) + "\n")
 view_event("history", "click")
@@ -371,7 +374,10 @@ check(not os.path.exists(os.path.join(proj, "gone-one.jsonl")), "history: its fi
 view_event("session:old-one", "click")
 check(wait_view(lambda r: any(t == "Two is 2." for t in texts(r))), "history: a past conversation shown")
 check(find(view["root"], "sessions") is None, "history: the list hidden again")
-check("what is two?" in find(view["root"], "prompt").get("history", []), "the prompt's Up / Down: what was typed in it")
+hist = find(view["root"], "prompt").get("history", [])
+check("no edit: which quirk?" in hist and "typed in the terminal" in hist and "elsewhere" not in hist,
+      "the prompt's Up / Down: what was sent from the chat and typed in claude here (%s)" % hist[-3:])
+check(os.path.exists(os.path.join(home, ".quirk-ide", "claude-code", "prompts.jsonl")), "what's sent: remembered")
 check(find(view["root"], "changes") is None, "history: the counts cleared")
 view_event("prompt", "submit", "no edit")
 check(wait_view(lambda r: any(t == "You said: **no edit**" for t in texts(r))), "history: an answer")

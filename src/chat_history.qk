@@ -3,19 +3,21 @@
 // prompt and when, a search box narrowing them by words, × to delete one
 // (asked first); a row clicked shows that conversation and continues it.
 // And the prompt's own history: Up / Down in it go through what was
-// typed in this folder's recent conversations (the IDE keeps what's sent).
+// typed in this folder — sent from the chat (prompts_file) or in Claude
+// Code's terminal UI (~/.claude/history.jsonl); read, not the
+// conversations themselves (they can be hundreds of MB).
 use sys
 use fs
 use time
 use extension
-from .chat use { Chat, sessions_dir, session_title, session_messages, file_lines }
+use encoding.json
+from .chat use { Chat, sessions_dir, session_title }
 
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"
 
-// The conversations listed, and the ones whose prompts Up / Down go through.
+// The conversations listed; the prompts Up / Down go through.
 _LISTED := 100
-_PROMPTED := 10
 _PROMPTS := 200
 
 --- 1797366512 against `now`: "now", "5 min", "3 h", "yesterday", "4 days", else the date. ---
@@ -41,12 +43,41 @@ define title_matches(title: String, query: String) -> Bool {
     return true
 }
 
---- The prompts typed in `lines` (a conversation's .jsonl), in order. ---
-define typed_prompts(lines: List) -> List {
+--- Where the chat keeps what was sent: ~/.quirk-ide/claude-code/prompts.jsonl. ---
+define prompts_file(home: String) -> String {
+    return fs.join(fs.join(fs.join(home, ".quirk-ide"), "claude-code"), "prompts.jsonl")
+}
+
+---
+The prompts in a history file (lines of {display, project, timestamp}:
+Claude Code's ~/.claude/history.jsonl, prompts_file) typed in `folder`:
+[timestamp, text] each. None if it isn't there.
+---
+define dated_prompts(path: String, folder: String) -> List {
     out := []
-    for x in session_messages(lines) {
-        m: List = x
-        if String(m[0]) == "user" and String(m[1]).trim() != "" { out.append(String(m[1])) }
+    if not fs.is_file(path) { return out }
+    text := ""
+    try {
+        text = fs.read_text(path)
+    } catch (e: Exception) {
+        return out
+    }
+    for l in text.split("\n") {
+        line := String(l).trim()
+        if line == "" { continue }
+        m: Any = null
+        try {
+            m = json.parse(line)
+        } catch (e: Exception) {
+            continue
+        }
+        if type(m) != "Map" { continue }
+        mm: Map = m
+        if not mm.has("display") or not mm.has("project") or String(mm["project"]) != folder { continue }
+        d := String(mm["display"])
+        if d.trim() == "" { continue }
+        at := mm.has("timestamp") and type(mm["timestamp"]) == "Int" ? Int(mm["timestamp"]) : 0
+        out.append([at, d])
     }
     return out
 }
@@ -176,26 +207,20 @@ extend Chat {
         self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
     }
 
-    --- The prompts typed in this folder's latest conversations, oldest first (for Up / Down). ---
+    --- What was typed in this folder, oldest first (for Up / Down): prompts_file's and Claude Code's own history's. ---
     define recent_prompts(self) -> List {
-        found := self.sessions()
-        picked := []
-        for x in found {
-            picked.insert(0, x)                                    // (oldest of them first)
-            if picked.length() >= _PROMPTED { break }
-        }
-        all := []
-        for x in picked {
-            s: List = x
-            got := file_lines(String(s[1]), last=2000)
-            all.append_all(typed_prompts(got[0]))
-        }
+        home := sys.env("HOME")
+        if home == "" { return [] }
+        dated := []
+        dated.append_all(dated_prompts(fs.join(fs.join(home, ".claude"), "history.jsonl"), self.ext.folder))
+        dated.append_all(dated_prompts(prompts_file(home), self.ext.folder))
+        dated.sort(fn(a, b) { return Int(a[0]) - Int(b[0]) })
         // (each once, where it was last typed; the last ones)
         seen := {}
         out := []
-        i := all.length() - 1
+        i := dated.length() - 1
         while i >= 0 and out.length() < _PROMPTS {
-            p := String(all[i])
+            p := String(dated[i][1])
             if not seen.has(p) {
                 seen[p] = true
                 out.insert(0, p)
@@ -203,5 +228,18 @@ extend Chat {
             i = i - 1
         }
         return out
+    }
+
+    --- A prompt sent from the chat, remembered (claude -p doesn't write it in its own history). ---
+    define remember_prompt(self, text: String) -> void {
+        home := sys.env("HOME")
+        if home == "" { return }
+        path := prompts_file(home)
+        try {
+            if not fs.is_dir(fs.dirname(path)) { fs.mkdir(fs.dirname(path), parents=true) }
+            fs.append_text(path, json.dumps({"display": text, "project": self.ext.folder, "timestamp": time.unix_now() * 1000}) + "\n")
+        } catch (e: Exception) {
+            self.ext.log("chat: can't remember the prompt: " + e.message)
+        }
     }
 }
