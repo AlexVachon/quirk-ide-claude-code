@@ -4,6 +4,14 @@ This extension connects [Claude Code](https://code.claude.com) (the `claude`
 CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
 `claude` login, with no API key.
 
+## Installing
+
+In Quirk IDE, open the Extensions view, find **Claude Code** under
+AVAILABLE and click **Install**. Or use **⋯ → Install from Git URL…** with
+`github.com/AlexVachon/quirk-ide-claude-code`. Needs the `claude` CLI on
+your PATH.
+
+
 - **Claude Code: Open** (Ctrl+Escape, or the spark button on the tabs' row)
   opens the chat to the right of the current file, as VS Code does. Type
   in the box at the bottom: Enter sends, Shift+Enter starts a new line.
@@ -125,7 +133,10 @@ folder, that's inside the distro, next to the `claude` you use there.
 
 ```
 python3 tests/drive.py
+python3 tests/snippets.py
 ```
+
+`snippets.py` checks the snippets' prefixes and bodies.
 
 The test plays both sides, the IDE and the CLI. It checks:
 - the lock file;

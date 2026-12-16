@@ -2,7 +2,7 @@
 # (JSON-RPC on the extension's stdin / stdout) and the claude CLI (a
 # WebSocket client that finds the IDE through the lock file). HOME is a
 # temporary folder: the real ~/.claude/ide is left alone.
-#   python3 tests/drive.py        (from extensions/claude-code; quirk on PATH)
+#   python3 tests/drive.py        (from this folder; quirk on PATH)
 import base64, hashlib, json, os, select, socket, subprocess, sys, tempfile, glob
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

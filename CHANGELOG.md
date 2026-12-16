@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.4.0
+
+- Its own repo, installed from the Quirk IDE extensions library. Its
+  manifest gains `publisher`, `icon`, `repository` and `[[settings]]`.
+- The chat works like VS Code's:
+  - the permission mode (Shift+Tab);
+  - permission cards with Claude Code's "don't ask again" choices (type
+    in the box to say no and tell Claude what to do instead);
+  - question and plan cards;
+  - tool rows that open, and edits as inline diffs;
+  - todos and thinking;
+  - the model and how much context is used.
+- The grey icons have dark versions for light themes.
+
+## 0.3.0
+
+- Past conversations are listed in the chat: search them, delete one, or
+  click a row to resume it.
+- Up / Down go through earlier prompts.
+
+## 0.2.0
+
+- Runs in the folder's chosen environment. It restarts and resumes when
+  the environment changes.
+- Snippets for CLAUDE.md, skills, slash commands, subagents, hooks,
+  permissions and `.mcp.json`.
+
+## 0.1.0
+
+- The `claude` CLI's IDE integration, as VS Code's extension has it:
+  - a WebSocket MCP server and `~/.claude/ide/<port>.lock`;
+  - the selection and @-mentions sent to Claude;
+  - its edits shown as diffs to accept or reject;
+  - the Problems.
+- The chat beside the current file: streamed answers, permission cards,
+  past conversations, new chat, Stop.
+- **Claude Code: Open** (Ctrl+Escape, or the spark button on the tabs'
+  row).

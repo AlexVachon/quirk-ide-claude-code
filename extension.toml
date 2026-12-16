@@ -6,6 +6,9 @@ name = "claude-code"                 # its id (settings: "extensions.claude-code
 display_name = "Claude Code"
 version = "0.4.0"
 description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
+publisher = "AlexVachon"
+repository = "github.com/AlexVachon/quirk-ide-claude-code"
+icon = "icon.png"                    # its picture in the Extensions view and on its page
 main = "main.qk"                     # run as: quirk run main.qk (in this folder)
 where = "workspace"                  # where the folder is (a WSL folder: in its distro, where claude runs)
 snippets = ["snippets/markdown.json", "snippets/json.json"]   # claude-md, claude-skill, claude-command, claude-agent; claude-hook, claude-permissions, claude-mcp
@@ -22,3 +25,15 @@ id = "claude.mention"
 title = "Claude Code: Insert At-Mention"
 keys = "Ctrl+Alt+K"
 when = "editor"                      # (the keys work in an editor)
+
+[[settings]]
+key = "command"
+type = "string"
+default = ""
+description = "The command to run in place of `claude`, e.g. \"claude --model opus\""
+
+[[settings]]
+key = "useTerminal"
+type = "bool"
+default = false
+description = "Open runs Claude Code's own terminal UI in a tab, not the chat"
