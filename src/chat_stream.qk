@@ -1,0 +1,193 @@
+// The chat's side of Claude Code's stream-json: its output read each
+// pump, each line handled — its init (session, model, mode), streamed
+// text and thinking, whole assistant messages (text, thinking, tool
+// uses), the tools' results, its control requests (the cards: chat_modes.qk,
+// chat_ask.qk) and a turn's result.
+use fs
+use encoding.json
+use extension
+from .chat use { Chat }
+from .chat_util use { _s }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+extend Chat {
+    // ----- what Claude Code says -----
+
+    --- Its output read (the extension's timer): each finished line handled. ---
+    define pump(self) -> void {
+        if self.proc == null { return }
+        chunk := ""
+        try {
+            chunk = self.proc.read_now()
+            err := self.proc.read_err_now()
+            if err != "" {
+                self._err = (self._err + err)
+                if self._err.length() > 4000 { self._err = self._err.substring(self._err.length() - 4000, self._err.length()) }
+            }
+        } catch (e: Exception) {
+        }
+        if chunk != "" {
+            self._buf = self._buf + chunk
+            while self._buf.contains("\n") {
+                at := self._buf.find("\n")
+                line := self._buf.substring(0, at)
+                self._buf = self._buf.substring(at + 1, self._buf.length())
+                if line.trim() != "" { self.line(line) }
+            }
+        }
+        self._flush_stream()
+        self.tick()
+        if chunk == "" and self.proc != null and self.proc.done() {
+            code := self.proc.wait()
+            self.proc = null
+            self.resume = self.session                         // (the next message: the same conversation)
+            if self.busy or code != 0 {
+                why := self._err.trim()
+                self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
+                          "text": "Claude Code stopped (exit " + String(code) + ")" + (why != "" ? ": " + why : "")})
+            }
+            self.busy = false
+            self._set_toolbar()
+        }
+    }
+
+    // The streaming text to the view (at most each pump: not each piece).
+    define _flush_stream(self) -> void {
+        if not self._stream_dirty or self._stream_key == "" { return }
+        self._stream_dirty = false
+        self.ext.view_patch(_VIEW, self._stream_key, props={"text": self._stream_text})
+    }
+
+    --- One line of its stream-json output. ---
+    define line(self, text: String) -> void {
+        m: Any = null
+        try {
+            m = json.parse(text)
+        } catch (e: Exception) {
+            self.ext.log("chat: not JSON: " + text.substring(0, 200))
+            return
+        }
+        if type(m) != "Map" { return }
+        mm: Map = m
+        kind := _s(mm, "type")
+        if kind == "system" {
+            if _s(mm, "subtype") == "init" {
+                self.session = _s(mm, "session_id")
+                if _s(mm, "model") != "" { self.model = _s(mm, "model") }
+                if _s(mm, "permissionMode") != "" { self.mode = _s(mm, "permissionMode") }
+                self._set_toolbar()
+            }
+        } elif kind == "stream_event" {
+            if mm.has("event") and type(mm["event"]) == "Map" { self._stream_event(mm["event"]) }
+        } elif kind == "assistant" {
+            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null { return }     // (a subagent's)
+            if mm.has("message") and type(mm["message"]) == "Map" {
+                self.saw_usage(mm["message"])
+                self._assistant(mm["message"])
+            }
+        } elif kind == "user" {
+            if mm.has("message") and type(mm["message"]) == "Map" { self._tool_results(mm["message"]) }
+        } elif kind == "result" {
+            self.saw_result(mm)
+            self._flush_stream()
+            self._stream_key = ""
+            self.busy = false
+            if mm.has("is_error") and mm["is_error"] == true and _s(mm, "subtype") != "success" {
+                self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error", "text": _s(mm, "result") != "" ? _s(mm, "result") : "It stopped: " + _s(mm, "subtype")})
+            }
+            self._status = ""
+            self._set_toolbar()
+            self._turn_done()
+        } elif kind == "control_request" {
+            self._control(mm)
+        } elif kind == "control_response" {
+            r: Map = mm.has("response") and type(mm["response"]) == "Map" ? mm["response"] : {}
+            if _s(r, "request_id") == "init" and r.has("response") and type(r["response"]) == "Map" { self._initialized(r["response"]) }
+        }
+    }
+
+    define _stream_event(self, ev: Map) -> void {
+        if ev.has("parent_tool_use_id") and ev["parent_tool_use_id"] != null { return }
+        t := _s(ev, "type")
+        if t == "content_block_delta" and ev.has("delta") and type(ev["delta"]) == "Map" {
+            d: Map = ev["delta"]
+            if _s(d, "type") == "text_delta" {
+                if self._stream_key == "" {
+                    self._stream_key = self._key("a")
+                    self._stream_text = ""
+                    self.add({"kind": "markdown", "key": self._stream_key, "dot": "muted", "text": ""})
+                }
+                self._stream_text = self._stream_text + _s(d, "text")
+                self._stream_dirty = true
+            } elif _s(d, "type") == "thinking_delta" {
+                self.thinking_delta(_s(d, "thinking"))
+            }
+        } elif t == "content_block_stop" or t == "message_stop" {
+            self._flush_stream()
+            self.thinking_stopped()
+        }
+    }
+
+    --- A whole assistant message: its text (as streamed, or new), its tool uses as lines. ---
+    define _assistant(self, msg: Map) -> void {
+        if not msg.has("content") or type(msg["content"]) != "List" { return }
+        for b in msg["content"] {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            bt := _s(bm, "type")
+            if bt == "text" {
+                text := _s(bm, "text")
+                if self._stream_key != "" {
+                    self._stream_text = text
+                    self._stream_dirty = true
+                    self._flush_stream()
+                    self._stream_key = ""
+                } elif text.trim() != "" {
+                    self.add({"kind": "markdown", "key": self._key("a"), "dot": "muted", "text": text})
+                }
+            } elif bt == "thinking" {
+                self.thinking_block(_s(bm, "thinking"))
+            } elif bt == "tool_use" {
+                self._flush_stream()
+                self._stream_key = ""
+                input: Map = bm.has("input") and type(bm["input"]) == "Map" ? bm["input"] : {}
+                self.tool_started(_s(bm, "id"), _s(bm, "name"), input)
+            }
+        }
+    }
+
+    --- The tools' results: each one's row marked done (green) or failed (red). ---
+    define _tool_results(self, msg: Map) -> void {
+        if not msg.has("content") or type(msg["content"]) != "List" { return }
+        for b in msg["content"] {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            if _s(bm, "type") != "tool_result" { continue }
+            self.tool_done(_s(bm, "tool_use_id"), bm.has("content") ? bm["content"] : null, bm.has("is_error") and bm["is_error"] == true)
+        }
+    }
+
+    --- What it asks the host: permission for a tool (a card), else answered "not supported". ---
+    define _control(self, m: Map) -> void {
+        id := _s(m, "request_id")
+        req: Map = m.has("request") and type(m["request"]) == "Map" ? m["request"] : {}
+        if _s(req, "subtype") != "can_use_tool" {
+            self._write({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "not supported by Quirk IDE"}})
+            return
+        }
+        name := _s(req, "tool_name")
+        input: Map = req.has("input") and type(req["input"]) == "Map" ? req["input"] : {}
+        self._flush_stream()
+        self._stream_key = ""
+        if name == "AskUserQuestion" {
+            self.add(self.question_card(id, input))
+        } elif name == "ExitPlanMode" {
+            self.add(self.plan_card(id, input))
+        } else {
+            self.add(self.permission_card(id, name, input, req))
+        }
+        self._set_status("Waiting for you")
+    }
+}

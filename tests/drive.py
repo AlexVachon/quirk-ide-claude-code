@@ -252,6 +252,12 @@ def apply_views():
             if "append" in p: n.setdefault("children", []).extend(p["append"])
     del seen[:]
 
+def all_keys(n):
+    out = [n.get("key", "")]
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+        out += all_keys(c)
+    return out
+
 def texts(n):
     "Every text in the tree under n (spans joined)."
     if not isinstance(n, dict): return []
@@ -271,6 +277,13 @@ def wait_view(pred, timeout=30):
         return view["root"] is not None and pred(view["root"])
     return pump(ok, timeout)
 
+def wait_until(cond, timeout=30):
+    "cond() true (the extension's messages handled meanwhile)."
+    def ok():
+        apply_views()
+        return cond()
+    return pump(ok, timeout)
+
 answers["view/open"] = lambda p: True
 ide_request("command/run", {"id": "claude.open", "args": None})
 opened = next((p for (meth, p) in seen if meth == "view/open"), None)
@@ -282,7 +295,7 @@ check(wait_view(lambda r: len(find(r, "prompt").get("completions", [])) == 3), "
 check(find(view["root"], "prompt")["completions"][0][0] == "compact" and find(view["root"], "prompt")["completions"][2][0] == "rv", "their names, descriptions and aliases")
 
 view_event("prompt", "submit", "hello")
-check(wait_view(lambda r: any("Allow Edit?" in t for t in texts(r))), "a message sent: streamed back, then a permission card")
+check(wait_view(lambda r: any("Allow Claude to use Edit?" in t for t in texts(r))), "a message sent: streamed back, then a permission card")
 check(any(t == "You said: **hello**" for t in texts(view["root"])), "the streamed text, whole")
 check(any(t == "hello" for t in texts(view["root"])), "the user's message in the transcript")
 content = json.load(open(os.path.join(work, "content.json")))
@@ -294,8 +307,8 @@ check("--input-format" in argv and "stream-json" in argv and "--permission-promp
 cenv = json.load(open(os.path.join(work, "env.json")))
 check(cenv["VIRTUAL_ENV"] == "/venv-a" and cenv["PATH"].startswith("/venv-a/bin:") and cenv["CLAUDE_CODE_SSE_PORT"] == str(port),
       "claude runs in the folder's environment (its bin first on PATH, after the login shell's start-up)")
-card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Edit?" in t for t in texts(n)))
-allow = find(card, next(k for k in [c.get("key", "") for c in card["children"][-1]["children"]] if k.startswith("allow:")))
+card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Claude to use Edit?" in t for t in texts(n)))
+allow = find(card, next(k for k in all_keys(card) if k.startswith("allow:")))
 view_event(allow["key"], "click")
 check(wait_view(lambda r: find(r, "changes") is not None), "allowed: the edit counted (+/- in the header)")
 spans = "".join(s["text"] for s in find(view["root"], "changes")["spans"])
@@ -310,9 +323,9 @@ check(wait_view(lambda r: any(t == "◉ b.qk" for t in texts(r))), "another file
 view_event("context", "click")
 check(wait_view(lambda r: any(t == "○ b.qk" for t in texts(r))), "the chip clicked: not sent")
 view_event("prompt", "submit", "again")
-check(wait_view(lambda r: len([t for t in texts(r) if "Allow Edit?" in t]) == 1), "a second card")
-card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Edit?" in t for t in texts(n)))
-deny = next(c["key"] for c in card["children"][-1]["children"] if c.get("key", "").startswith("deny:"))
+check(wait_view(lambda r: len([t for t in texts(r) if "Allow Claude to use Edit?" in t]) == 1), "a second card")
+card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Claude to use Edit?" in t for t in texts(n)))
+deny = next(k for k in all_keys(card) if k.startswith("deny:"))
 view_event(deny, "click")
 check(wait_view(lambda r: any(t.startswith("Denied Edit") for t in texts(r))), "denied: the card says so")
 content = json.load(open(os.path.join(work, "content.json")))
@@ -320,6 +333,70 @@ check(len(content) == 1 and content[0]["text"] == "again", "the chip off: no fil
 view_event("context", "click")
 ide_send({"jsonrpc": "2.0", "method": "editor/selection", "params": {"path": "/work/b.qk", "start": [0, 0], "end": [0, 0], "text": ""}})
 check(open(os.path.join(work, "a.txt")).read() == "uno\ndos\ntwo\n", "denied: the file left alone")
+
+# The mode: Shift+Tab in the prompt (and its button) — Claude Code told.
+check(any(t == "● Ask before edits" for t in texts(view["root"])), "the mode: Ask before edits")
+view_event("prompt", "key", "shift+tab")
+check(wait_view(lambda r: any(t == "● Edit automatically" for t in texts(r))), "Shift+Tab: Edit automatically")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "mode.json"))) and json.load(open(os.path.join(work, "mode.json")))["mode"] == "acceptEdits",
+      "Claude Code told: set_permission_mode acceptEdits")
+view_event("mode", "click")
+view_event("mode", "click")
+check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "the mode's button: round to Ask before edits")
+
+# A command: the card has Claude Code's suggestion; "don't ask again" sends it back.
+view_event("prompt", "submit", "bash: run it")
+check(wait_view(lambda r: any("Allow Claude to use Bash?" in t for t in texts(r))), "a command's card")
+card = next(n for n in find(view["root"], "messages")["children"] if any("Allow Claude to use Bash?" in t for t in texts(n)))
+check(any(t == "2  Yes, and don't ask again for `npm test` commands in this folder" for t in texts(card)), "its suggestion as a choice")
+always = next(k for k in all_keys(card) if k.startswith("always:0:"))
+view_event(always, "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "answer.json"))), "answered")
+ans = json.load(open(os.path.join(work, "answer.json")))["response"]["response"]
+check(ans["behavior"] == "allow" and ans["updatedPermissions"][0]["rules"][0]["ruleContent"] == "npm test:*", "the suggestion sent back (updatedPermissions)")
+check(wait_view(lambda r: any(t.startswith("Always allowed Bash") for t in texts(r))), "the card: always allowed")
+check(wait_view(lambda r: any(t == "⎿  line one" for t in texts(r))), "the command's row: its first line of output")
+check(wait_view(lambda r: any(t.endswith("50% context") for t in texts(r))), "the toolbar: the model and the context used")
+row = [k for k in all_keys(find(view["root"], "messages")) if k.startswith("open:")][-1]
+view_event(row, "click")
+check(wait_view(lambda r: any("$ npm test" in t for t in texts(r)) and any("line two" in t for t in texts(r))), "a row clicked: the command and its output")
+os.remove(os.path.join(work, "answer.json"))
+
+# A question: its options picked.
+view_event("prompt", "submit", "ask: which")
+check(wait_view(lambda r: any(t == "Which colour?" for t in texts(r))), "a question's card")
+pick = next(k for k in all_keys(find(view["root"], "messages")) if k.startswith("pick:0:1:"))
+view_event(pick, "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "answer.json"))), "answered")
+ans = json.load(open(os.path.join(work, "answer.json")))["response"]["response"]
+check(ans["behavior"] == "allow" and ans["updatedInput"]["answers"] == {"Which colour?": "Blue"}, "the answer sent: " + json.dumps(ans.get("updatedInput", {}).get("answers")))
+check(wait_view(lambda r: any(t == "Colour: Blue" for t in texts(r))), "the card: what was answered")
+os.remove(os.path.join(work, "answer.json"))
+
+# A plan: thinking, the todos, then typed feedback keeps planning.
+view_event("prompt", "submit", "plan: it")
+check(wait_view(lambda r: any(t == "Claude's plan" for t in texts(r))), "a plan's card")
+check(any(t.startswith("Thinking") for t in texts(view["root"])), "its thinking: a row")
+check(any(t == "◉  Planning it" for t in texts(view["root"])) and any(t == "✓  Read it" for t in texts(view["root"])), "the todos: a checklist")
+think = next(k for k in all_keys(find(view["root"], "messages")) if k.startswith("think:"))
+view_event(think, "click")
+check(wait_view(lambda r: any(t == "Let me think." for t in texts(r))), "Thinking clicked: its text")
+view_event("prompt", "submit", "smaller steps")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "answer.json"))), "answered")
+ans = json.load(open(os.path.join(work, "answer.json")))["response"]["response"]
+check(ans["behavior"] == "deny" and "smaller steps" in ans["message"] and ans["interrupt"] is False, "typed while it waits: keep planning, with what was said")
+check(wait_view(lambda r: any(t == "Kept planning" for t in texts(r))), "the card: kept planning")
+os.remove(os.path.join(work, "answer.json"))
+view_event("prompt", "submit", "plan: again")
+check(wait_view(lambda r: len([t for t in texts(r) if t == "Claude's plan"]) == 1), "another plan")
+go = next(k for k in all_keys(find(view["root"], "messages")) if k.startswith("plan:auto:"))
+view_event(go, "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "answer.json"))), "answered")
+ans = json.load(open(os.path.join(work, "answer.json")))["response"]["response"]
+check(ans["behavior"] == "allow" and ans["updatedPermissions"][0]["mode"] == "acceptEdits", "approved: edits accepted (setMode)")
+check(wait_view(lambda r: any(t == "● Edit automatically" for t in texts(r))), "the mode: Edit automatically")
+view_event("mode", "click")
+view_event("mode", "click")
 
 # @-mentions: each file told (a range: its lines); Insert At-Mention into the chat's prompt.
 os.makedirs(os.path.join(work, "sub"), exist_ok=True)

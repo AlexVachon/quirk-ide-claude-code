@@ -1,0 +1,350 @@
+// The chat's helpers: what its rows say about a tool and its result,
+// counts, the conversations' files (read for the history and resumed),
+// the selection and the @-mentions told to Claude.
+use sys
+use fs
+use io
+use encoding.json
+
+--- 16400 as "16k", 1250 as "1.2k", 984 as "984". ---
+define short_count(n: Int) -> String {
+    if n < 1000 { return String(n) }
+    if n < 10000 {
+        tenths := (n + 50) / 100
+        return String(tenths / 10) + (tenths % 10 != 0 ? "." + String(tenths % 10) : "") + "k"
+    }
+    return String((n + 500) / 1000) + "k"
+}
+
+--- How many lines `s` has (0 for ""). ---
+define line_count(s: String) -> Int {
+    if s == "" { return 0 }
+    n := s.split("\n").length()
+    if s.endswith("\n") { n = n - 1 }
+    return n
+}
+
+---
+What a tool use is about, in a few words: the file it reads or edits,
+the command it runs, the pattern it looks for.
+---
+define tool_summary(name: String, input: Map) -> String {
+    for k in ["file_path", "notebook_path", "path", "command", "pattern", "url", "query", "description", "prompt"] {
+        if input.has(String(k)) and input[String(k)] != null {
+            s := String(input[String(k)]).replace("\n", " ")
+            return s.length() > 120 ? s.substring(0, 117) + "..." : s
+        }
+    }
+    return ""
+}
+
+---
+The lines an edit tool's `input` adds and takes away: [added, removed]
+(Write: the file's old text `old` given, "" for a new file).
+---
+define edit_counts(name: String, input: Map, old: String = "") -> List {
+    if name == "Edit" {
+        return [line_count(_s(input, "new_string")), line_count(_s(input, "old_string"))]
+    }
+    if name == "MultiEdit" and input.has("edits") and type(input["edits"]) == "List" {
+        a := 0
+        r := 0
+        for e in input["edits"] {
+            if type(e) != "Map" { continue }
+            em: Map = e
+            a = a + line_count(_s(em, "new_string"))
+            r = r + line_count(_s(em, "old_string"))
+        }
+        return [a, r]
+    }
+    if name == "Write" { return [line_count(_s(input, "content")), line_count(old)] }
+    return [0, 0]
+}
+
+define _s(m: Map, k: String) -> String {
+    return m.has(k) and m[k] != null ? String(m[k]) : ""
+}
+
+---
+The folder Claude Code keeps `folder`'s conversations in:
+~/.claude/projects/ and the folder's path, each character that isn't a
+letter or a digit a "-".
+---
+define sessions_dir(home: String, folder: String) -> String {
+    name := ""
+    for i: Int in 0..folder.length() {
+        c := folder[i]
+        ok := (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
+        name = name + (ok ? c : "-")
+    }
+    return fs.join(fs.join(fs.join(home, ".claude"), "projects"), name)
+}
+
+---
+A past conversation's messages from its .jsonl: [role, text] each —
+"user" (what was typed), "assistant" (its text), "tool" (a tool use:
+"Name summary"); and its first prompt (the title).
+---
+define read_session(path: String) -> List {
+    got := file_lines(path)
+    return session_messages(got[0])
+}
+
+--- The messages in a conversation's .jsonl lines (as read_session). ---
+define session_messages(lines: List) -> List {
+    out := []
+    for l in lines {
+        line := String(l).trim()
+        if line == "" { continue }
+        m: Any = null
+        try {
+            m = json.parse(line)
+        } catch (e: Exception) {
+            continue
+        }
+        if type(m) != "Map" { continue }
+        mm: Map = m
+        kind := _s(mm, "type")
+        if (kind != "user" and kind != "assistant") or not mm.has("message") or type(mm["message"]) != "Map" { continue }
+        if mm.has("isSidechain") and mm["isSidechain"] == true { continue }
+        if mm.has("isMeta") and mm["isMeta"] == true { continue }
+        msg: Map = mm["message"]
+        content := msg.has("content") ? msg["content"] : null
+        if type(content) == "String" {
+            text := String(content)
+            if kind == "user" and (text.startswith("<") or text.startswith("Caveat:")) { continue }      // (a command's output, not typed)
+            out.append([kind, text])
+            continue
+        }
+        if type(content) != "List" { continue }
+        for b in content {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            bt := _s(bm, "type")
+            if bt == "text" {
+                text := _s(bm, "text")
+                if kind == "user" and (text.startswith("<") or text.startswith("Caveat:")) { continue }
+                if text.trim() != "" { out.append([kind, text]) }
+            } elif bt == "tool_use" {
+                input: Map = bm.has("input") and type(bm["input"]) == "Map" ? bm["input"] : {}
+                out.append(["tool", (_s(bm, "name") + " " + tool_summary(_s(bm, "name"), input)).trim()])
+            }
+        }
+    }
+    return out
+}
+
+---
+A file's lines read in pieces, so a big one (a long conversation's .jsonl
+runs to hundreds of MB) isn't in memory whole: the first ones (`bytes` >
+0: about that many bytes' worth — its title), or only the last `last`
+(`last` > 0 — what's shown). [lines, cut] — cut: some left out.
+---
+define file_lines(path: String, bytes: Int = 0, last: Int = 0) -> List {
+    f := io.File(path, "rb")
+    if not f.is_open { return [[], false] }
+    lines := []
+    rest := ""
+    read := 0
+    cut := false
+    while true {
+        piece := f.read_some(1048576)
+        if piece == "" { break }
+        read = read + piece.length()
+        parts := (rest + piece).split("\n")
+        rest = String(parts[parts.length() - 1])
+        i := 0
+        while i < parts.length() - 1 {
+            lines.append(parts[i])
+            i = i + 1
+        }
+        if last > 0 and lines.length() > last * 2 {
+            lines = _last(lines, last)
+            cut = true
+        }
+        if bytes > 0 and read >= bytes {
+            cut = true
+            rest = ""                                          // (a line cut off)
+            break
+        }
+    }
+    f.close()
+    if rest != "" { lines.append(rest) }
+    if last > 0 and lines.length() > last {
+        lines = _last(lines, last)
+        cut = true
+    }
+    return [lines, cut]
+}
+
+--- The last `n` of `l`. ---
+define _last(l: List, n: Int) -> List {
+    out := []
+    i := l.length() > n ? l.length() - n : 0
+    while i < l.length() {
+        out.append(l[i])
+        i = i + 1
+    }
+    return out
+}
+
+--- The first thing typed in a past conversation (its title in the list), "" if none: read from its first 256 KB. ---
+define session_title(path: String) -> String {
+    got := file_lines(path, bytes=262144)
+    for x in session_messages(got[0]) {
+        m: List = x
+        if String(m[0]) == "user" {
+            t := String(m[1]).replace("\n", " ").trim()
+            return t.length() > 80 ? t.substring(0, 77) + "..." : t
+        }
+    }
+    return ""
+}
+
+---
+What a message tells Claude about where the user is (as VS Code's
+extension does): `place` ({path, start, end, text}, lines and columns
+from 0) — the lines selected, or else the file open. "" for none.
+---
+define context_note(place: Map) -> String {
+    if place == null { return "" }
+    path := _s(place, "path")
+    if path == "" { return "" }
+    text := _s(place, "text")
+    if text != "" {
+        lines := selected_lines(place)
+        return "<ide_selection>The user selected the lines " + String(Int(lines[0]) + 1) + " to " + String(Int(lines[1]) + 1) + " from " + path +
+               ":\n" + text + "\n\nThis may or may not be related to the current task.</ide_selection>"
+    }
+    return "<ide_opened_file>The user opened the file " + path + " in the IDE. This may or may not be related to the current task.</ide_opened_file>"
+}
+
+--- The first and last line selected in `place` (a selection ending at a line's start: not that line). ---
+define selected_lines(place: Map) -> List {
+    start: List = place["start"]
+    end: List = place["end"]
+    first := Int(start[0])
+    last := Int(end[0])
+    if Int(end[1]) == 0 and last > first { last = last - 1 }
+    return [first, last]
+}
+
+--- The context chip's label: "main.qk", or "main.qk:3-7" with lines selected. ---
+define context_label(place: Map) -> String {
+    if place == null or _s(place, "path") == "" { return "" }
+    name := fs.basename(_s(place, "path"))
+    if _s(place, "text") == "" { return name }
+    lines := selected_lines(place)
+    a := Int(lines[0]) + 1
+    b := Int(lines[1]) + 1
+    return name + ":" + String(a) + (b != a ? "-" + String(b) : "")
+}
+
+--- A tool result's text (a String, or [{type: "text", text}]). ---
+define result_text(content: Any) -> String {
+    if content == null { return "" }
+    if type(content) == "String" { return String(content) }
+    out := ""
+    if type(content) == "List" {
+        for b in content {
+            if type(b) == "Map" and _s(b, "type") == "text" { out = out + _s(b, "text") }
+        }
+    }
+    return out
+}
+
+---
+The line under a tool once it's done ("⎿  ..."): how many lines it read,
+an edit's lines, a command's first line of output — or why it failed.
+---
+define result_summary(name: String, content: Any, counts: List, failed: Bool) -> String {
+    text := result_text(content).trim()
+    first := ""
+    for l in text.split("\n") {
+        if String(l).trim() != "" {
+            first = String(l).trim()
+            break
+        }
+    }
+    if first.length() > 120 { first = first.substring(0, 117) + "..." }
+    if failed { return first != "" ? first : "Failed" }
+    if name == "Read" { return "Read " + String(line_count(text)) + " lines" }
+    if name == "Edit" or name == "MultiEdit" or name == "Write" {
+        a := Int(counts[0])
+        r := Int(counts[1])
+        return "Added " + String(a) + (a == 1 ? " line" : " lines") + (r > 0 ? ", removed " + String(r) + (r == 1 ? " line" : " lines") : "")
+    }
+    if name == "Grep" or name == "Glob" {
+        n := text == "" ? 0 : line_count(text)
+        return "Found " + String(n) + (n == 1 ? " result" : " results")
+    }
+    if name == "Bash" { return first != "" ? first : "(No output)" }
+    return first
+}
+
+--- "@path " for `cur` ({path, start, end}: the folder's files relative), "#L3-7" for the lines selected. ---
+define mention_text(folder: String, cur: Map) -> String {
+    path := _s(cur, "path")
+    if folder != "" and path.startswith(folder + "/") { path = path.substring(folder.length() + 1, path.length()) }
+    start: List = cur["start"]
+    end: List = cur["end"]
+    out := "@" + path
+    if Int(start[0]) != Int(end[0]) or Int(start[1]) != Int(end[1]) {
+        lines := selected_lines(cur)
+        a := Int(lines[0]) + 1
+        b := Int(lines[1]) + 1
+        out = out + "#L" + String(a) + (b != a ? "-" + String(b) : "")
+    }
+    return out + " "
+}
+
+--- The "@..." words of `text` (each as typed, without the "@"). ---
+define mentions(text: String) -> List {
+    out := []
+    for w in text.replace("\n", " ").split(" ") {
+        word := String(w)
+        if word.length() > 1 and word.startswith("@") and out.count(word.substring(1, word.length())) == 0 { out.append(word.substring(1, word.length())) }
+    }
+    return out
+}
+
+---
+What a message tells Claude about an @-mention `m` ("src/a.qk",
+"src/a.qk#L3-7", relative to `folder` or not): the file it is — the
+lines themselves for a range (400 at most) — or "" when it isn't a file.
+---
+define mention_note(folder: String, m: String) -> String {
+    while m.endswith(",") or m.endswith(".") or m.endswith(")") or m.endswith(":") or m.endswith(";") { m = m.substring(0, m.length() - 1) }
+    path := m
+    range := ""
+    at := m.find("#L")
+    if at >= 0 {
+        path = m.substring(0, at)
+        range = m.substring(at + 2, m.length())
+    }
+    full := path.startswith("/") ? path : fs.join(folder, path)
+    if not fs.is_file(full) { return "" }
+    if range == "" {
+        return "<ide_mention>The user mentioned the file " + full + ". Read it if it helps.</ide_mention>"
+    }
+    first := 0
+    last := 0
+    try {
+        dash := range.find("-")
+        first = Int(dash >= 0 ? range.substring(0, dash) : range)
+        last = dash >= 0 ? Int(range.substring(dash + 1, range.length())) : first
+    } catch (e: Exception) {
+        return "<ide_mention>The user mentioned the file " + full + ".</ide_mention>"
+    }
+    lines := fs.read_text(full).split("\n")
+    if first < 1 { first = 1 }
+    if last > lines.length() { last = lines.length() }
+    if last - first >= 400 { last = first + 399 }
+    picked := []
+    i := first
+    while i <= last {
+        picked.append(String(lines[i - 1]))
+        i = i + 1
+    }
+    return "<ide_mention>The user mentioned the lines " + String(first) + " to " + String(last) + " of " + full + ":\n" + "\n".join(picked) + "</ide_mention>"
+}

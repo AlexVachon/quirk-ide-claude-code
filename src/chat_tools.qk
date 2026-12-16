@@ -1,0 +1,296 @@
+// The chat's transcript, as VS Code's shows it: each tool use a row (its
+// dot grey while it runs, then green or red; its name and what it's
+// about; "⎿  ..." once done) that a click opens — the command and its
+// output, what it was given — an edit's change under it as a diff (red
+// and green lines), the todo list as a checklist, and Claude's thinking
+// as a "Thinking" row that opens.
+use fs
+use extension
+from .chat use { Chat }
+from .chat_util use { tool_summary, result_summary, result_text, edit_counts, _s }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+_DIFF_SHOWN := 16        // an edit's diff lines shown with its row closed
+_DIFF_MOST := 400        // ... and opened
+_OUTPUT_SHOWN := 40      // an opened tool's output lines
+
+---
+`old` -> `new` as a diff's lines, [sign, text] each: the lines they share
+at the start and the end kept (`context` of them shown, " "), the rest
+removed ("-") then added ("+").
+---
+define diff_lines(old: String, new: String, context: Int = 2) -> List {
+    a := old == "" ? [] : old.split("\n")
+    b := new == "" ? [] : new.split("\n")
+    na := a.length()
+    nb := b.length()
+    p := 0
+    while p < na and p < nb and String(a[p]) == String(b[p]) { p = p + 1 }
+    s := 0
+    while s < na - p and s < nb - p and String(a[na - 1 - s]) == String(b[nb - 1 - s]) { s = s + 1 }
+    out := []
+    from := p - context < 0 ? 0 : p - context
+    for i: Int in from..p { out.append([" ", String(a[i])]) }
+    for i: Int in p..na - s { out.append(["-", String(a[i])]) }
+    for i: Int in p..nb - s { out.append(["+", String(b[i])]) }
+    upto := na - s + context > na ? na : na - s + context
+    for i: Int in na - s..upto {
+        if i == na - 1 and String(a[i]) == "" { break }          // (the newline at the end: not a line)
+        out.append([" ", String(a[i])])
+    }
+    return out
+}
+
+--- An edit tool's change as diff lines (`old`: a Write's file before; "" for a new one). Others: none. ---
+define edit_diff(name: String, input: Map, old: String = "") -> List {
+    if name == "Edit" { return diff_lines(_s(input, "old_string"), _s(input, "new_string")) }
+    if name == "Write" {
+        out := []
+        for l in diff_lines(old, _s(input, "content")) {
+            if out.length() >= _DIFF_MOST { break }
+            out.append(l)
+        }
+        return out
+    }
+    if name == "MultiEdit" and input.has("edits") and type(input["edits"]) == "List" {
+        out := []
+        for e in input["edits"] {
+            if type(e) != "Map" { continue }
+            em: Map = e
+            if out.length() > 0 { out.append([" ", "⋯"]) }
+            out.append_all(diff_lines(_s(em, "old_string"), _s(em, "new_string")))
+        }
+        return out
+    }
+    return []
+}
+
+--- TodoWrite's list as checklist rows: done ticked and dimmed, the one in progress bold (what it's doing), the rest open. ---
+define todo_rows(input: Map) -> List {
+    out := []
+    if not input.has("todos") or type(input["todos"]) != "List" { return out }
+    for t in input["todos"] {
+        if type(t) != "Map" { continue }
+        tm: Map = t
+        status := _s(tm, "status")
+        if status == "completed" {
+            out.append({"kind": "text", "spans": [{"text": "✓  ", "color": "success"}, {"text": _s(tm, "content"), "color": "muted"}]})
+        } elif status == "in_progress" {
+            doing := _s(tm, "activeForm") != "" ? _s(tm, "activeForm") : _s(tm, "content")
+            out.append({"kind": "text", "spans": [{"text": "◉  ", "color": "accent"}, {"text": doing, "weight": "semibold"}]})
+        } else {
+            out.append({"kind": "text", "spans": [{"text": "○  ", "color": "muted"}, {"text": _s(tm, "content")}]})
+        }
+    }
+    return out
+}
+
+--- `text` in a fenced block (its own ``` broken up: the block ends where it should). ---
+define fenced(text: String) -> String {
+    return "```\n" + text.replace("```", "`​``") + "\n```"
+}
+
+--- The first `n` lines of `text` (and how many more there were). ---
+define first_lines(text: String, n: Int) -> List {
+    lines := text.split("\n")
+    if lines.length() <= n { return [text, 0] }
+    return ["\n".join(lines.slice(0, n)), lines.length() - n]
+}
+
+extend Chat {
+    --- A tool use Claude started: its row added (an edit's diff under it). ---
+    define tool_started(self, id: String, name: String, input: Map) -> void {
+        old := ""
+        if name == "Write" {
+            p := _s(input, "file_path")
+            try {
+                if p != "" and fs.is_file(p) { old = fs.read_text(p) }
+            } catch (e: Exception) {
+            }
+        }
+        key := self._key("t")
+        tool := {"key": key, "name": name, "input": input, "counts": edit_counts(name, input, old), "dot": "muted",
+                 "result": "", "output": "", "failed": false, "open": false, "diff": edit_diff(name, input, old)}
+        self._tools[id] = tool
+        self._tool_keys[key] = id
+        if name == "AskUserQuestion" or name == "ExitPlanMode" {          // (its card shows it)
+            tool["hidden"] = true
+            return
+        }
+        self.add(self.tool_node(tool))
+    }
+
+    --- A tool's result: its row green or red, "⎿  ..." under it; an edit's lines counted. ---
+    define tool_done(self, id: String, content: Any, failed: Bool) -> void {
+        if not self._tools.has(id) { return }
+        tool: Map = self._tools[id]
+        if tool.has("hidden") { return }
+        name := String(tool["name"])
+        input: Map = tool["input"]
+        counts: List = tool["counts"]
+        tool["dot"] = failed ? "error" : "success"
+        tool["failed"] = failed
+        tool["result"] = result_summary(name, content, counts, failed)
+        tool["output"] = result_text(content)
+        self._patch_tool(tool)
+        if not failed and (Int(counts[0]) > 0 or Int(counts[1]) > 0) {
+            self.added = self.added + Int(counts[0])
+            self.removed = self.removed + Int(counts[1])
+            p := _s(input, "file_path")
+            if p != "" and self.changed.count(p) == 0 { self.changed.append(p) }
+            self._set_header()
+        }
+    }
+
+    --- Its row clicked: opened (the details) or closed. ---
+    define toggle_tool(self, key: String) -> void {
+        if not self._tool_keys.has(key) { return }
+        tool: Map = self._tools[String(self._tool_keys[key])]
+        tool["open"] = tool["open"] != true
+        self._patch_tool(tool)
+    }
+
+    define _patch_tool(self, tool: Map) -> void {
+        node := self.tool_node(tool)
+        self._replace_node(String(tool["key"]), node)
+        self.ext.view_patch(_VIEW, String(tool["key"]), props={"dot": node["dot"]}, children=node["children"])
+    }
+
+    // The transcript's copy of a node changed too (the view built again: as it is now).
+    define _replace_node(self, key: String, node: Map) -> void {
+        for i: Int in 0..self._messages.length() {
+            m: Map = self._messages[i]
+            if _s(m, "key") == key {
+                self._messages[i] = node
+                return
+            }
+        }
+    }
+
+    --- A tool use's row as it is now (`tool`: tool_started's map). ---
+    define tool_node(self, tool: Map) -> Map {
+        key := String(tool["key"])
+        name := String(tool["name"])
+        input: Map = tool["input"]
+        dot := String(tool["dot"])
+        if name == "TodoWrite" {
+            kids := [{"kind": "text", "spans": [{"text": "Update Todos", "weight": "semibold"}]}]
+            kids.append_all(todo_rows(input))
+            return {"kind": "column", "key": key, "dot": dot, "spacing": 4, "children": kids}
+        }
+        open := tool["open"] == true
+        summary := tool_summary(name, input)
+        head := {"kind": "box", "key": "open:" + key, "click": true, "background": "none", "padding": 0, "tooltip": open ? "Hide the details" : "Show the details",
+                 "child": {"kind": "text", "spans": [{"text": name, "weight": "semibold"}, {"text": summary != "" ? "  " + summary : "", "color": "muted"},
+                                                     {"text": open ? "  ▾" : "  ▸", "color": "muted"}]}}
+        kids := [head]
+        result := String(tool["result"])
+        failed := tool["failed"] == true
+        if result != "" { kids.append({"kind": "text", "spans": [{"text": "⎿  ", "color": "muted"}, {"text": result, "color": failed ? "error" : "muted"}]}) }
+        diff: List = tool["diff"]
+        if diff.length() > 0 and not failed {
+            most := open ? _DIFF_MOST : _DIFF_SHOWN
+            kids.append({"kind": "diff", "lines": diff.length() > most ? diff.slice(0, most) : diff})
+            if diff.length() > most {
+                more := diff.length() - most
+                kids.append({"kind": "text", "color": "muted", "text": open ? "… " + String(more) + " more lines" : "… " + String(more) + " more lines (click the row to see them)"})
+            }
+        }
+        if open { kids.append_all(self._details(tool)) }
+        return {"kind": "column", "key": key, "dot": dot, "spacing": 4, "children": kids}
+    }
+
+    // An opened row's details: a command and its output, else what it was given and what came back.
+    define _details(self, tool: Map) -> List {
+        name := String(tool["name"])
+        input: Map = tool["input"]
+        out := []
+        if name == "Bash" {
+            out.append({"kind": "markdown", "text": fenced("$ " + _s(input, "command"))})
+        } elif name != "Edit" and name != "MultiEdit" and name != "Write" {
+            lines := []
+            for k in input.keys() {
+                v := input[String(k)]
+                s := type(v) == "String" ? String(v) : String(v)
+                if s.length() > 300 { s = s.substring(0, 297) + "..." }
+                lines.append(String(k) + ": " + s)
+            }
+            if lines.length() > 0 { out.append({"kind": "markdown", "text": fenced("\n".join(lines))}) }
+        }
+        output := String(tool["output"]).trim()
+        if output != "" and name != "Edit" and name != "MultiEdit" and name != "Write" {
+            got := first_lines(output, _OUTPUT_SHOWN)
+            out.append({"kind": "markdown", "text": fenced(String(got[0]))})
+            if Int(got[1]) > 0 { out.append({"kind": "text", "color": "muted", "text": "… " + String(got[1]) + " more lines"}) }
+        }
+        return out
+    }
+
+    // ----- thinking -----
+
+    --- A piece of its thinking streamed in: the "Thinking…" row added (the first piece). ---
+    define thinking_delta(self, text: String) -> void {
+        if self._think_key == "" {
+            self._think_key = self._key("th")
+            self._thoughts[self._think_key] = ""
+            self.add(self.thinking_node(self._think_key))
+        }
+        self._thoughts[self._think_key] = String(self._thoughts[self._think_key]) + text
+    }
+
+    --- Its thinking block done (streamed): the row says "Thinking", not "Thinking…". ---
+    define thinking_stopped(self) -> void {
+        if self._think_key == "" or self._think_done.has(self._think_key) { return }
+        self._think_done[self._think_key] = true
+        self._patch_thinking(self._think_key)
+    }
+
+    --- A whole thinking block (the assistant message): the streamed row's text, or a row of its own. ---
+    define thinking_block(self, text: String) -> void {
+        key := self._think_key
+        self._think_key = ""
+        if key != "" {
+            if text != "" { self._thoughts[key] = text }
+            self._think_done[key] = true
+            self._patch_thinking(key)
+            return
+        }
+        if text.trim() == "" { return }
+        key = self._key("th")
+        self._thoughts[key] = text
+        self._think_done[key] = true
+        self.add(self.thinking_node(key))
+    }
+
+    --- "Thinking" clicked: its text shown or hidden. ---
+    define toggle_thinking(self, key: String) -> void {
+        if not self._thoughts.has(key) { return }
+        if self._think_open.has(key) { self._think_open.remove(key) } else { self._think_open[key] = true }
+        self._patch_thinking(key)
+    }
+
+    define _patch_thinking(self, key: String) -> void {
+        node := self.thinking_node(key)
+        self._replace_node(key, node)
+        self.ext.view_patch(_VIEW, key, children=node["children"])
+    }
+
+    define thinking_node(self, key: String) -> Map {
+        open := self._think_open.has(key)
+        live := not self._think_done.has(key)
+        kids := [{"kind": "box", "key": "think:" + key, "click": true, "background": "none", "padding": 0, "tooltip": open ? "Hide its thinking" : "Show its thinking",
+                  "child": {"kind": "text", "spans": [{"text": live ? "Thinking…" : "Thinking", "color": "muted"},
+                                                      {"text": open ? "  ▾" : "  ▸", "color": "muted"}]}}]
+        if open and self._thoughts.has(key) { kids.append({"kind": "text", "color": "muted", "text": String(self._thoughts[key]).trim()}) }
+        return {"kind": "column", "key": key, "dot": "muted", "spacing": 4, "children": kids}
+    }
+
+    --- A past conversation's tool use (no input kept): a row of its own, done. ---
+    define _tool_line(self, key: String, name: String, summary: String, dot: String, result: String, failed: Bool = false) -> Map {
+        kids := [{"kind": "text", "spans": [{"text": name, "weight": "semibold"}, {"text": summary != "" ? "  " + summary : "", "color": "muted"}]}]
+        if result != "" { kids.append({"kind": "text", "spans": [{"text": "⎿  ", "color": "muted"}, {"text": result, "color": failed ? "error" : "muted"}]}) }
+        return {"kind": "column", "key": key, "dot": dot, "spacing": 2, "children": kids}
+    }
+}

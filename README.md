@@ -7,19 +7,44 @@ CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
 - **Claude Code: Open** (Ctrl+Escape, or the spark button on the tabs' row)
   opens the chat to the right of the current file, as VS Code does. Type
   in the box at the bottom: Enter sends, Shift+Enter starts a new line.
-  Claude's answer streams in, each tool it uses is a line, and before it
-  edits a file or runs a command it asks with a card: **Allow**, **Deny**,
-  and for an edit **View changes** (a diff).
+- Claude's answer streams in. Each tool it uses is a row: a grey dot
+  while it runs, then green or red, with a `⎿` line saying what came of
+  it. Click a row to see the details: a command and its output, or what
+  the tool was given and what it returned. An edit shows its change under
+  its row as a diff (removed lines on red, added on green). The todo list
+  is a checklist. Claude's thinking is a **Thinking** row; click it to
+  read it.
+- **The permission mode**, under the prompt: **Ask before edits**, **Edit
+  automatically** or **Plan mode**. Click it or press **Shift+Tab** for the
+  next one. Claude Code switches at once, even in the middle of a turn.
+- Before it runs a command or edits a file (in Ask before edits), it asks
+  with a card: **Yes**; Claude Code's own "don't ask again" choices (all
+  edits this session, `npm test` commands in this folder...); **No**. An
+  edit's card shows its change, and **View changes** opens it as a diff
+  tab. To say no *and* tell Claude what to do instead, type in the box
+  while the card waits.
+- When Claude asks you a question, its options are rows to click. One
+  click answers a single question; with several questions (or several
+  answers allowed), click **Submit**. Type in the box for an answer of
+  your own.
+- In Plan mode, Claude's plan comes as a card: **Yes, and auto-accept
+  edits**, **Yes, and manually approve edits** or **No, keep planning**.
+  Type in the box to say what to change in it.
+- The line over the box: a spinner and the seconds while Claude works
+  ("Waiting for you" while a card waits). At its right, the model and how
+  full its context is (`Opus 5.5 · 23% context`).
 - Each message tells Claude the file you're on, or the lines you've
-  selected, as VS Code's does. The chip over the box shows which
+  selected, as VS Code's does. The chip under the box shows which
   (`main.qk:3-7`); click it to stop sending it.
-- Type `/` for Claude Code's slash commands (its own, your skills and
-  plugins'), with what each does: Up / Down, then Tab or Enter.
-- Type `@` to mention files, as many as you like: it lists the folder's
-  files (the ones Ctrl+P finds), typing narrows them, Tab or Enter puts
-  `@src/main.qk` in. `@file#L3-7` means those lines. Each mention tells
-  Claude the file's full path, and the lines themselves for a range.
-- The chat's header: **+N -M** (the lines its edits added and removed;
+- Type `/` (or click **/**) for Claude Code's slash commands (its own,
+  your skills and plugins'), with what each does: Up / Down, then Tab or
+  Enter.
+- Type `@` (or click **@**) to mention files, as many as you like: it
+  lists the folder's files (the ones Ctrl+P finds), typing narrows them,
+  Tab or Enter puts `@src/main.qk` in. `@file#L3-7` means those lines.
+  Each mention tells Claude the file's full path, and the lines
+  themselves for a range.
+- The chat's header: the conversation's title (its first prompt), **+N -M** (the lines its edits added and removed;
   click it for the files), the clock (this folder's past conversations,
   listed in the chat: newest first, a search box, × deletes one — asked
   first; a row clicked shows it and continues it; the clock again: back)
@@ -55,10 +80,15 @@ It's laid out as **Extensions: New Extension...** makes one (its
 `extension.toml` explains each key), so it's also the bigger example of
 an extension: commands, a view of its own, snippets, the environment.
 
-The chat (`src/chat.qk`) runs `claude -p --input-format stream-json
+The chat (`src/chat.qk`, with its parts in `src/chat_*.qk`: the stream,
+the tool rows, the modes and cards, questions and plans, the header and
+toolbar, the history, the environment) runs `claude -p --input-format stream-json
 --output-format stream-json --permission-prompt-tool stdio`: what you type
 goes in as user messages, and its permission questions come back as
-`can_use_tool` control requests the cards answer. It starts when the chat
+`can_use_tool` control requests the cards answer (a question's answers
+go back in the tool's input, `answers`; "don't ask again" sends Claude
+Code's suggestion back as `updatedPermissions`). The mode is
+`--permission-mode` when it starts and `set_permission_mode` after. It starts when the chat
 opens (nothing is sent until you type) and is asked `initialize`, whose
 answer lists the slash commands. A message starts with an
 `<ide_selection>` or `<ide_opened_file>` note when there's a file, and an
@@ -109,7 +139,10 @@ The test plays both sides, the IDE and the CLI. It checks:
 - the @-mention;
 - the chat, against a fake `claude` (`tests/fake_claude.py`): a message
   streamed back, a permission card allowed (the file edited, +2 -1 in the
-  header) and denied, a past conversation resumed (`--resume`), a new chat;
+  header) and denied, the mode (Shift+Tab, its button), a command's card
+  with its "don't ask again", a row opened, a question answered, a plan
+  (its thinking and todos) kept planning with typed feedback and then
+  approved, a past conversation resumed (`--resume`), a new chat;
 - **Open** with `useTerminal`;
 - a second client replacing the first;
 - that the lock file is removed on exit.

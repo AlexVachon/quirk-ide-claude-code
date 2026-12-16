@@ -11,7 +11,8 @@ use fs
 use time
 use extension
 use encoding.json
-from .chat use { Chat, sessions_dir, session_title }
+from .chat use { Chat }
+from .chat_util use { sessions_dir, session_title }
 
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"

@@ -26,6 +26,11 @@ for line in sys.stdin:
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Interrupted"})
         continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "set_permission_mode":
+        json.dump(m["request"], open(os.path.join(os.getcwd(), "mode.tmp"), "w"))
+        os.replace(os.path.join(os.getcwd(), "mode.tmp"), os.path.join(os.getcwd(), "mode.json"))
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
+        continue
     if m.get("type") != "user":
         continue
     if not started:
@@ -39,6 +44,42 @@ for line in sys.stdin:
     out({"type": "assistant", "message": {"content": [{"type": "text", "text": "You said: **" + text + "**"}]}})
     if text.startswith("no edit"):
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        continue
+    if text.split(":")[0] in ("bash", "ask", "plan"):
+        # The newer cards: a command (with a suggestion), a question, a plan (with thinking and todos first).
+        kind = text.split(":")[0]
+        usage = {"input_tokens": 1000, "cache_read_input_tokens": 49000, "output_tokens": 100}
+        if kind == "plan":
+            for piece in ["Let me ", "think."]:
+                out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": piece}}})
+            out({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}})
+            out({"type": "assistant", "message": {"usage": usage, "content": [{"type": "thinking", "thinking": "Let me think."}]}})
+            todos = {"todos": [{"content": "Read it", "status": "completed", "activeForm": "Reading it"},
+                               {"content": "Plan it", "status": "in_progress", "activeForm": "Planning it"},
+                               {"content": "Do it", "status": "pending", "activeForm": "Doing it"}]}
+            out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "todo%d" % n, "name": "TodoWrite", "input": todos}]}})
+            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "todo%d" % n, "content": "ok"}]}})
+            name, inp, extra = "ExitPlanMode", {"plan": "1. Read it\n2. Do it"}, {}
+        elif kind == "ask":
+            name, inp, extra = "AskUserQuestion", {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": False,
+                                                                  "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]}]}, {}
+        else:
+            name, inp = "Bash", {"command": "npm test", "description": "Run the tests"}
+            extra = {"permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
+                                                 "behavior": "allow", "destination": "localSettings"}]}
+        tid = "tool%d" % n
+        out({"type": "assistant", "message": {"usage": usage, "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+        req = {"subtype": "can_use_tool", "tool_name": name, "input": inp, "tool_use_id": tid}
+        req.update(extra)
+        out({"type": "control_request", "request_id": "req%d" % n, "request": req})
+        answer = json.loads(sys.stdin.readline())
+        json.dump(answer, open(os.path.join(os.getcwd(), "answer.tmp"), "w"))
+        os.replace(os.path.join(os.getcwd(), "answer.tmp"), os.path.join(os.getcwd(), "answer.json"))     # (whole when it's seen)
+        allowed = answer["response"]["response"]["behavior"] == "allow"
+        out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "is_error": not allowed,
+                                                      "content": "line one\nline two" if allowed else "denied"}]}})
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "done",
+             "modelUsage": {"fake-model": {"contextWindow": 100000}}})
         continue
     path = os.path.join(os.getcwd(), "a.txt")
     edit = {"file_path": path, "old_string": "one\n", "new_string": "uno\ndos\n"}

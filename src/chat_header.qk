@@ -1,0 +1,182 @@
+// The chat's header and the prompt's toolbar, as VS Code's: the
+// conversation's title on top; under the prompt the permission mode, the
+// file Claude is told about, what it's doing (a spinner and the seconds
+// while it works; else the model and how full its context is), @ and /
+// (a file mention, a slash command) and Send / Stop.
+use fs
+use time
+use extension
+from .chat use { Chat }
+from .chat_util use { context_label, short_count, _s }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+_SPIN := ["✻", "✳", "✢", "·", "✢", "✳"]
+
+---
+A model's name as people say it: "claude-opus-5-5" is "Opus 5.5",
+"claude-sonnet-4-5-20250929" "Sonnet 4.5" (others as they are).
+---
+define model_label(id: String) -> String {
+    m := id
+    if m.contains("[") { m = m.substring(0, m.find("[")) }
+    if not m.startswith("claude-") { return m }
+    parts := m.substring(7, m.length()).split("-")
+    if parts.length() == 0 { return m }
+    first := String(parts[0])
+    name := first.length() > 0 ? first.substring(0, 1).upper() + first.substring(1, first.length()) : first
+    nums := []
+    for i: Int in 1..parts.length() {
+        p := String(parts[i])
+        if p.length() == 0 or p.length() > 2 or not _digits(p) { break }
+        nums.append(p)
+    }
+    return nums.length() > 0 ? name + " " + ".".join(nums) : name
+}
+
+define _digits(s: String) -> Bool {
+    for c in s {
+        if String(c) < "0" or String(c) > "9" { return false }
+    }
+    return true
+}
+
+--- How full its context is: "23% context" (`used` tokens of `window`; "" for none yet). ---
+define context_text(used: Int, window: Int) -> String {
+    if used <= 0 or window <= 0 { return "" }
+    pct := used * 100 / window
+    return String(pct > 100 ? 100 : pct) + "% context"
+}
+
+--- How long it's been working: "12s", "3m 5s". ---
+define elapsed_text(seconds: Int) -> String {
+    if seconds < 60 { return String(seconds) + "s" }
+    return String(seconds / 60) + "m " + String(seconds % 60) + "s"
+}
+
+--- The tokens an API message's `usage` puts in the context (what it was sent and what it wrote). ---
+define usage_tokens(usage: Map) -> Int {
+    n := 0
+    for k in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] {
+        if usage.has(String(k)) and usage[String(k)] != null { n = n + Int(usage[String(k)]) }
+    }
+    return n
+}
+
+extend Chat {
+    define _header(self) -> Map {
+        title := self.title != "" ? self.title : "Claude Code"
+        kids := [{"kind": "text", "key": "title", "text": title, "weight": "semibold", "expand": true}]
+        if self.added + self.removed > 0 {
+            kids.append({"kind": "button", "key": "changes", "style": "ghost", "tooltip": "What this chat changed: its files",
+                         "spans": [{"text": "+" + short_count(self.added), "color": "success"},
+                                   {"text": " -" + short_count(self.removed), "color": "error"}]})
+        }
+        kids.append({"kind": "button", "key": "history", "style": self.history_shown ? "" : "ghost", "icon": self._icon("history"),
+                     "tooltip": self.history_shown ? "Back to the conversation" : "Past conversations"})
+        kids.append({"kind": "button", "key": "new", "style": "ghost", "icon": self._icon("new"),
+                     "tooltip": "New conversation"})
+        return {"kind": "row", "key": "header", "padding": 6, "spacing": 2, "children": kids}
+    }
+
+    --- The conversation's title: its first prompt's first line (set once). ---
+    define name_it(self, text: String) -> void {
+        if self.title != "" { return }
+        line := text.trim().split("\n")[0]
+        self.title = line.length() > 60 ? String(line).substring(0, 57) + "..." : String(line)
+        if self.opened { self._set_header() }
+    }
+
+    ---
+    The prompt's toolbar, inside its box: the mode, the chip of the file
+    (and lines) Claude is told about — clicked, not told — what it's
+    doing, @ and /, the send arrow (Stop while it works).
+    ---
+    define _toolbar(self) -> List {
+        kids := [self.mode_button()]
+        label := context_label(self.place)
+        if label != "" {
+            kids.append({"kind": "button", "key": "context", "style": "ghost",
+                         "tooltip": self.share ? "Claude sees this (click: don't send it)" : "Not sent to Claude (click: send it)",
+                         "spans": [{"text": self.share ? "◉ " : "○ ", "color": self.share ? "accent" : "muted"},
+                                   {"text": label, "color": self.share ? "text" : "muted"}]})
+        }
+        kids.append({"kind": "spacer", "size": 0, "expand": true})
+        kids.append({"kind": "button", "key": "at", "style": "ghost", "text": "@", "tooltip": "Mention a file"})
+        kids.append({"kind": "button", "key": "slash", "style": "ghost", "text": "/", "tooltip": "Slash commands"})
+        if self.busy {
+            kids.append({"kind": "button", "key": "stop", "icon": self._icon("stop"), "tooltip": "Stop what it's doing"})
+        } else {
+            kids.append({"kind": "button", "key": "send", "style": "primary", "icon": fs.join(self.ext.path, "icons/send.png"), "tooltip": "Send (Enter)"})
+        }
+        return kids
+    }
+
+    ---
+    The line over the prompt: what it's doing (a spinner and the seconds
+    while it works) at the left, the model and how full its context is at
+    the right.
+    ---
+    define status_kids(self) -> List {
+        left := []
+        if self.busy and self._asks.length() > 0 {
+            left = [{"text": "● ", "color": "warning"}, {"text": "Waiting for you", "color": "text"}]
+        } elif self.busy {
+            secs := self._busy_since > 0 ? time.unix_now() - self._busy_since : 0
+            doing := self._status != "" ? self._status : "Working"
+            if doing.endswith("...") { doing = doing.substring(0, doing.length() - 3) }
+            left = [{"text": String(_SPIN[secs % _SPIN.length()]) + " ", "color": "accent"},
+                    {"text": doing + "…  ", "color": "text"}, {"text": elapsed_text(secs), "color": "muted"}]
+        } elif self._status != "" {
+            left = [{"text": self._status, "color": "muted"}]
+        }
+        parts := []
+        if self.model != "" { parts.append(model_label(self.model)) }
+        ctx := context_text(self.ctx_used, self.ctx_window)
+        if ctx != "" { parts.append(ctx) }
+        return [{"kind": "text", "key": "status", "spans": left.length() > 0 ? left : [{"text": ""}], "expand": true},
+                {"kind": "text", "key": "model", "text": " · ".join(parts), "color": "muted"}]
+    }
+
+    --- It started working: the clock from now. ---
+    define working(self) -> void {
+        self._busy_since = time.unix_now()
+        self._tick_at = self._busy_since
+    }
+
+    --- Each pump: the seconds counted while it works (the toolbar once a second). ---
+    define tick(self) -> void {
+        if not self.busy or not self.opened { return }
+        now := time.unix_now()
+        if now == self._tick_at { return }
+        self._tick_at = now
+        self._set_toolbar()
+    }
+
+    --- An assistant message's usage: how full the context is. ---
+    define saw_usage(self, msg: Map) -> void {
+        if not msg.has("usage") or type(msg["usage"]) != "Map" { return }
+        n := usage_tokens(msg["usage"])
+        if n > 0 { self.ctx_used = n }
+    }
+
+    --- A turn's result: the model's context window (modelUsage). ---
+    define saw_result(self, m: Map) -> void {
+        if not m.has("modelUsage") or type(m["modelUsage"]) != "Map" { return }
+        mu: Map = m["modelUsage"]
+        best := 0
+        for k in mu.keys() {
+            u := mu[String(k)]
+            if type(u) != "Map" { continue }
+            um: Map = u
+            w := um.has("contextWindow") and um["contextWindow"] != null ? Int(um["contextWindow"]) : 0
+            if String(k) == self.model and w > 0 {
+                best = w
+                break
+            }
+            if w > best { best = w }
+        }
+        if best > 0 { self.ctx_window = best }
+    }
+}

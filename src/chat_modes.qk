@@ -1,0 +1,233 @@
+// The chat's permission mode and its permission cards, as VS Code's: the
+// mode under the prompt (Ask before edits / Edit automatically / Plan
+// mode — a click or Shift+Tab: the next one; Claude Code told with
+// set_permission_mode) and, before a tool runs, a card with Claude Code's
+// own choices: Yes; Yes and don't ask again (its suggestions: all edits
+// this session, this command in this folder...); No. Typing in the prompt
+// while a card waits says no, and tells Claude what to do instead.
+use fs
+use extension
+from .chat use { Chat }
+from .chat_util use { tool_summary, _s }
+from .chat_tools use { edit_diff }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+MODES := [["default", "Ask before edits"], ["acceptEdits", "Edit automatically"], ["plan", "Plan mode"]]
+
+--- What the mode's button says. ---
+define mode_label(mode: String) -> String {
+    for m in MODES {
+        if String(m[0]) == mode { return String(m[1]) }
+    }
+    return mode == "bypassPermissions" ? "Bypass permissions" : mode
+}
+
+--- The mode after `mode` (Shift+Tab). ---
+define next_mode(mode: String) -> String {
+    for i: Int in 0..MODES.length() {
+        if String(MODES[i][0]) == mode { return String(MODES[(i + 1) % MODES.length()][0]) }
+    }
+    return "default"
+}
+
+---
+A permission suggestion's button (Claude Code's `permission_suggestions`):
+"Yes, allow all edits this session", "Yes, and don't ask again for `npm
+test` commands in this folder"...
+---
+define suggestion_label(s: Map) -> String {
+    t := _s(s, "type")
+    dest := _s(s, "destination")
+    scope := dest == "session" ? " this session" : (dest == "localSettings" or dest == "projectSettings" ? " in this folder" : "")
+    if t == "setMode" {
+        mode := _s(s, "mode")
+        if mode == "acceptEdits" { return "Yes, allow all edits" + scope }
+        return "Yes, and switch to " + mode_label(mode)
+    }
+    rules: List = s.has("rules") and type(s["rules"]) == "List" ? s["rules"] : []
+    dirs: List = s.has("directories") and type(s["directories"]) == "List" ? s["directories"] : []
+    if t == "addRules" and rules.length() > 0 and type(rules[0]) == "Map" {
+        r: Map = rules[0]
+        content := _s(r, "ruleContent")
+        what := _s(r, "toolName")
+        if content != "" {
+            what = content.endswith(":*") ? "`" + content.substring(0, content.length() - 2) + "` commands" : "`" + content + "`"
+        }
+        if what.length() > 70 { what = what.substring(0, 67) + "..." }
+        return "Yes, and don't ask again for " + what + scope
+    }
+    if t == "addDirectories" and dirs.length() > 0 {
+        return "Yes, and allow access to " + fs.basename(String(dirs[0])) + "/" + scope
+    }
+    return "Yes, and don't ask again" + scope
+}
+
+extend Chat {
+    --- The mode's button, under the prompt. ---
+    define mode_button(self) -> Map {
+        ink := self.mode == "plan" ? "accent" : (self.mode == "acceptEdits" ? "success" : "muted")
+        return {"kind": "button", "key": "mode", "style": "ghost", "tooltip": "Permission mode (Shift+Tab: the next one)",
+                "spans": [{"text": "● ", "color": ink}, {"text": mode_label(self.mode)}]}
+    }
+
+    --- The next mode (its button, Shift+Tab). ---
+    define cycle_mode(self) -> void {
+        self.set_mode(next_mode(self.mode))
+    }
+
+    --- The mode now `mode`: Claude Code told (`tell`, if it's running; else it starts in it). ---
+    define set_mode(self, mode: String, tell: Bool = true) -> void {
+        self.mode = mode
+        if tell and self.proc != null {
+            self._write({"type": "control_request", "request_id": self._key("mode"), "request": {"subtype": "set_permission_mode", "mode": mode}})
+        }
+        self._set_toolbar()
+    }
+
+    ---
+    Claude asks to use a tool: a card (Yes, its suggestions, No; an edit's
+    change shown, View changes for its diff tab).
+    ---
+    define permission_card(self, id: String, name: String, input: Map, req: Map) -> Map {
+        key := self._key("p")
+        suggestions := req.has("permission_suggestions") and type(req["permission_suggestions"]) == "List" ? req["permission_suggestions"] : []
+        self._asks[id] = {"kind": "permission", "name": name, "input": input, "key": key, "suggestions": suggestions, "n": self._n}
+        n := 1
+        buttons := [{"kind": "button", "key": "allow:" + id, "style": "primary", "text": String(n) + "  Yes"}]
+        for i: Int in 0..suggestions.length() {
+            if type(suggestions[i]) != "Map" { continue }
+            n = n + 1
+            buttons.append({"kind": "button", "key": "always:" + String(i) + ":" + id, "text": String(n) + "  " + suggestion_label(suggestions[i])})
+        }
+        n = n + 1
+        buttons.append({"kind": "button", "key": "deny:" + id, "text": String(n) + "  No"})
+        kids := [{"kind": "text", "spans": [{"text": "Allow Claude to use ", "color": "muted"}, {"text": name, "weight": "semibold"}, {"text": "?", "color": "muted"}]}]
+        if name == "Bash" {
+            kids.append({"kind": "markdown", "text": "```\n" + _s(input, "command") + "\n```"})
+            if _s(input, "description") != "" { kids.append({"kind": "text", "text": _s(input, "description"), "color": "muted"}) }
+        } else {
+            what := _s(req, "description") != "" ? _s(req, "description") : tool_summary(name, input)
+            if what != "" { kids.append({"kind": "text", "text": what, "color": "muted"}) }
+        }
+        if name == "Edit" or name == "MultiEdit" or name == "Write" {
+            old := ""
+            if name == "Write" {
+                try {
+                    p := _s(input, "file_path")
+                    if p != "" and fs.is_file(p) { old = fs.read_text(p) }
+                } catch (e: Exception) {
+                }
+            }
+            diff := edit_diff(name, input, old)
+            if diff.length() > 0 { kids.append({"kind": "diff", "lines": diff.length() > 12 ? diff.slice(0, 12) : diff}) }
+            buttons.append({"kind": "button", "key": "diff:" + id, "text": "View changes", "style": "ghost"})
+        }
+        kids.append({"kind": "column", "spacing": 4, "children": buttons})
+        kids.append({"kind": "text", "color": "muted", "text": "Or type below to tell Claude what to do instead."})
+        return {"kind": "box", "key": key, "dot": "warning", "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 8,
+                "children": kids}
+    }
+
+    ---
+    A permission card answered: `choice` 0 is Yes, k > 0 its k-th
+    suggestion too, -1 No (`message`: what to do instead; none: Claude
+    stops and waits). The card then says what was decided.
+    ---
+    define answer(self, id: String, choice: Int, message: String = "") -> void {
+        if not self._asks.has(id) { return }
+        ask: Map = self._asks[id]
+        self._asks.remove(id)
+        name := String(ask["name"])
+        input: Map = ask["input"]
+        said := ""
+        if choice >= 0 {
+            response := {"behavior": "allow", "updatedInput": input}
+            said = "Allowed "
+            if choice > 0 {
+                suggestions: List = ask["suggestions"]
+                s: Map = suggestions[choice - 1]
+                response["updatedPermissions"] = [s]
+                said = "Always allowed "
+                if _s(s, "type") == "setMode" { self.set_mode(_s(s, "mode"), tell=false) }
+            }
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}})
+        } else {
+            why := "The user doesn't want to proceed with this tool use."
+            if message != "" { why = why + " Instead, they said: " + message }
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                                   "response": {"behavior": "deny", "message": why, "interrupt": message == ""}}})
+            said = "Denied "
+        }
+        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"},
+                            children=[{"kind": "text", "spans": [{"text": said, "color": choice >= 0 ? "success" : "error"},
+                                                                 {"text": name, "weight": "semibold"},
+                                                                 {"text": "  " + tool_summary(name, input), "color": "muted"}]}])
+        self._set_status("")
+    }
+
+    ---
+    Typed in the prompt while a card waits: the newest one answered with
+    it (a permission or a plan: no, and this instead; a question: this
+    answer). True if one was waiting.
+    ---
+    define reply_waiting(self, text: String) -> Bool {
+        if self._asks.length() == 0 { return false }
+        id := ""
+        newest := -1
+        for k in self._asks.keys() {
+            ask: Map = self._asks[String(k)]
+            n := Int(ask["n"])
+            if n > newest {
+                newest = n
+                id = String(k)
+            }
+        }
+        ask: Map = self._asks[id]
+        kind := String(ask["kind"])
+        if kind == "question" {
+            self.submit_answers(id, text)
+        } elif kind == "plan" {
+            self.plan_answer(id, "no", text)
+        } else {
+            self.answer(id, -1, text)
+        }
+        return true
+    }
+
+    --- View changes: an edit it asks to make, as a diff tab. ---
+    define show_change(self, id: String) -> void {
+        if not self._asks.has(id) { return }
+        ask: Map = self._asks[id]
+        name := String(ask["name"])
+        input: Map = ask["input"]
+        path := _s(input, "file_path")
+        old := ""
+        try {
+            if path != "" and fs.is_file(path) { old = fs.read_text(path) }
+        } catch (e: Exception) {
+        }
+        new := old
+        if name == "Write" {
+            new = _s(input, "content")
+        } elif name == "Edit" {
+            new = _replace(old, _s(input, "old_string"), _s(input, "new_string"), input.has("replace_all") and input["replace_all"] == true)
+        } elif name == "MultiEdit" and input.has("edits") and type(input["edits"]) == "List" {
+            for e in input["edits"] {
+                if type(e) != "Map" { continue }
+                em: Map = e
+                new = _replace(new, _s(em, "old_string"), _s(em, "new_string"), em.has("replace_all") and em["replace_all"] == true)
+            }
+        }
+        self.ext.diff(fs.basename(path) + " (Claude's change)", old, new)
+    }
+}
+
+define _replace(text: String, old: String, new: String, all: Bool) -> String {
+    if old == "" { return text }
+    if all { return text.replace(old, new) }
+    at := text.find(old)
+    if at < 0 { return text }
+    return text.substring(0, at) + new + text.substring(at + old.length(), text.length())
+}

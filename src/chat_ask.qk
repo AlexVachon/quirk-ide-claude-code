@@ -1,0 +1,204 @@
+// The chat's questions and plans, as VS Code's: when Claude asks
+// (AskUserQuestion) its options are rows to pick — one picked answers a
+// lone question, else Submit; typed in the prompt, an answer of one's own —
+// and when it's done planning (ExitPlanMode, in Plan mode) the plan is
+// shown with "Yes, and auto-accept edits", "Yes, and manually approve
+// edits", "No, keep planning". Both come as can_use_tool requests: the
+// answers go back as the tool's input (`answers`: each question's text
+// to the labels picked).
+use extension
+from .chat use { Chat }
+from .chat_util use { _s }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+--- AskUserQuestion's questions (maps). ---
+define questions_of(input: Map) -> List {
+    out := []
+    if input.has("questions") and type(input["questions"]) == "List" {
+        for q in input["questions"] {
+            if type(q) == "Map" { out.append(q) }
+        }
+    }
+    return out
+}
+
+--- A question's options (maps with a label). ---
+define options_of(q: Map) -> List {
+    out := []
+    if q.has("options") and type(q["options"]) == "List" {
+        for o in q["options"] {
+            if type(o) == "Map" { out.append(o) }
+        }
+    }
+    return out
+}
+
+--- The tool's input with the answers in it (`picks`: the labels picked for each question; a lone "" none). ---
+define answered_input(input: Map, picks: List) -> Map {
+    out := {}
+    for k in input.keys() { out[String(k)] = input[String(k)] }
+    answers := {}
+    qs := questions_of(input)
+    for i: Int in 0..qs.length() {
+        q: Map = qs[i]
+        labels: List = i < picks.length() ? picks[i] : []
+        answers[_s(q, "question")] = ", ".join(labels)
+    }
+    out["answers"] = answers
+    return out
+}
+
+extend Chat {
+    --- Claude's questions: a card of them, their options rows to pick. ---
+    define question_card(self, id: String, input: Map) -> Map {
+        key := self._key("q")
+        picks := []
+        for q in questions_of(input) { picks.append([]) }
+        self._asks[id] = {"kind": "question", "name": "AskUserQuestion", "input": input, "key": key, "picks": picks, "n": self._n}
+        return {"kind": "box", "key": key, "dot": "warning", "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 10,
+                "children": self._question_kids(id)}
+    }
+
+    define _question_kids(self, id: String) -> List {
+        ask: Map = self._asks[id]
+        input: Map = ask["input"]
+        picks: List = ask["picks"]
+        qs := questions_of(input)
+        kids := []
+        many := qs.length() > 1
+        for qi: Int in 0..qs.length() {
+            q: Map = qs[qi]
+            multi := q.has("multiSelect") and q["multiSelect"] == true
+            if many or multi { many = true }
+            if _s(q, "header") != "" { kids.append({"kind": "text", "text": _s(q, "header").upper(), "color": "muted"}) }
+            kids.append({"kind": "text", "text": _s(q, "question"), "weight": "semibold"})
+            picked: List = picks[qi]
+            opts := options_of(q)
+            for oi: Int in 0..opts.length() {
+                o: Map = opts[oi]
+                label := _s(o, "label")
+                on := picked.count(label) > 0
+                mark := multi ? (on ? "☑  " : "☐  ") : (on ? "◉  " : "○  ")
+                rows := [{"kind": "text", "spans": [{"text": mark, "color": on ? "accent" : "muted"}, {"text": label, "weight": "semibold"}]}]
+                if _s(o, "description") != "" { rows.append({"kind": "text", "text": _s(o, "description"), "color": "muted"}) }
+                kids.append({"kind": "box", "key": "pick:" + String(qi) + ":" + String(oi) + ":" + id, "click": true,
+                             "border": on ? "accent" : "border", "radius": 6, "padding": 8, "spacing": 2, "children": rows})
+            }
+        }
+        if many {
+            kids.append({"kind": "row", "spacing": 6, "children": [{"kind": "button", "key": "answers:" + id, "style": "primary", "text": "Submit"}]})
+        }
+        kids.append({"kind": "text", "color": "muted", "text": "Or type your own answer below."})
+        return kids
+    }
+
+    --- An option clicked: picked (a lone single-choice question: answered), or unpicked (several allowed). ---
+    define pick_option(self, qi: Int, oi: Int, id: String) -> void {
+        if not self._asks.has(id) { return }
+        ask: Map = self._asks[id]
+        qs := questions_of(ask["input"])
+        if qi >= qs.length() { return }
+        q: Map = qs[qi]
+        opts := options_of(q)
+        if oi >= opts.length() { return }
+        label := _s(opts[oi], "label")
+        picks: List = ask["picks"]
+        picked: List = picks[qi]
+        if q.has("multiSelect") and q["multiSelect"] == true {
+            kept := []
+            for x in picked {
+                if String(x) != label { kept.append(x) }
+            }
+            if kept.length() == picked.length() { kept.append(label) }
+            picks[qi] = kept
+        } else {
+            picks[qi] = [label]
+            if qs.length() == 1 {
+                self.submit_answers(id, "")
+                return
+            }
+        }
+        self.ext.view_patch(_VIEW, String(ask["key"]), children=self._question_kids(id))
+    }
+
+    --- The answers sent (`typed`: what was typed in the prompt — the first question with none picked gets it). ---
+    define submit_answers(self, id: String, typed: String) -> void {
+        if not self._asks.has(id) { return }
+        ask: Map = self._asks[id]
+        self._asks.remove(id)
+        picks: List = ask["picks"]
+        if typed != "" {
+            given := false
+            for i: Int in 0..picks.length() {
+                p: List = picks[i]
+                if p.length() == 0 and not given {
+                    picks[i] = [typed]
+                    given = true
+                }
+            }
+            if not given and picks.length() > 0 { picks[picks.length() - 1] = [typed] }
+        }
+        input: Map = ask["input"]
+        self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                               "response": {"behavior": "allow", "updatedInput": answered_input(input, picks)}}})
+        rows := []
+        qs := questions_of(input)
+        for i: Int in 0..qs.length() {
+            q: Map = qs[i]
+            p: List = i < picks.length() ? picks[i] : []
+            rows.append({"kind": "text", "spans": [{"text": (_s(q, "header") != "" ? _s(q, "header") : _s(q, "question")) + ": ", "color": "muted"},
+                                                   {"text": p.length() > 0 ? ", ".join(p) : "(no answer)", "weight": "semibold"}]})
+        }
+        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"}, children=rows)
+        self._set_status("")
+    }
+
+    // ----- plans -----
+
+    --- Claude's plan (ExitPlanMode): shown, with what to do next. ---
+    define plan_card(self, id: String, input: Map) -> Map {
+        key := self._key("pl")
+        self._asks[id] = {"kind": "plan", "name": "ExitPlanMode", "input": input, "key": key, "n": self._n}
+        return {"kind": "box", "key": key, "dot": "warning", "background": "surface", "border": "accent", "radius": 8, "padding": 10, "spacing": 8,
+                "children": [{"kind": "text", "text": "Claude's plan", "weight": "semibold"},
+                             {"kind": "box", "border": "border", "radius": 6, "padding": 10, "child": {"kind": "markdown", "text": _s(input, "plan")}},
+                             {"kind": "text", "text": "Would you like to proceed?"},
+                             {"kind": "column", "spacing": 4, "children": [
+                                 {"kind": "button", "key": "plan:auto:" + id, "style": "primary", "text": "1  Yes, and auto-accept edits"},
+                                 {"kind": "button", "key": "plan:ask:" + id, "text": "2  Yes, and manually approve edits"},
+                                 {"kind": "button", "key": "plan:no:" + id, "text": "3  No, keep planning"}]},
+                             {"kind": "text", "color": "muted", "text": "Or type below to tell Claude what to change."}]}
+    }
+
+    ---
+    The plan answered: `how` "auto" (go, edits accepted), "ask" (go, edits
+    asked about) or "no" (keep planning; `message`: what to change).
+    ---
+    define plan_answer(self, id: String, how: String, message: String = "") -> void {
+        if not self._asks.has(id) { return }
+        ask: Map = self._asks[id]
+        self._asks.remove(id)
+        input: Map = ask["input"]
+        said := ""
+        if how == "no" {
+            why := "The user wants to keep planning."
+            if message != "" { why = why + " They said: " + message }
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                                   "response": {"behavior": "deny", "message": why, "interrupt": message == ""}}})
+            said = "Kept planning"
+        } else {
+            mode := how == "auto" ? "acceptEdits" : "default"
+            self._write({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                                                                   "response": {"behavior": "allow", "updatedInput": input,
+                                                                                "updatedPermissions": [{"type": "setMode", "mode": mode, "destination": "session"}]}}})
+            self.set_mode(mode)
+            said = how == "auto" ? "Plan approved: edits accepted" : "Plan approved: edits asked about"
+        }
+        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"},
+                            children=[{"kind": "text", "text": said, "color": how == "no" ? "muted" : "success", "weight": "semibold"},
+                                      {"kind": "markdown", "text": _s(input, "plan")}])
+        self._set_status("")
+    }
+}
