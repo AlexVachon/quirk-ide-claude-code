@@ -20,8 +20,12 @@ CLI) to Quirk IDE, the way the VS Code extension does. It uses your own
   `@src/main.qk` in. `@file#L3-7` means those lines. Each mention tells
   Claude the file's full path, and the lines themselves for a range.
 - The chat's header: **+N -M** (the lines its edits added and removed;
-  click it for the files), the clock (a past conversation in this folder,
-  shown and continued) and ⊕ (a new conversation). **Stop** interrupts it.
+  click it for the files), the clock (this folder's past conversations,
+  listed in the chat: newest first, a search box, × deletes one — asked
+  first; a row clicked shows it and continues it; the clock again: back)
+  and ⊕ (a new conversation). **Stop** interrupts it.
+- **Up** / **Down** in the prompt go through what you typed before (in
+  this chat and the folder's recent conversations), as in a shell.
 - Claude sees the file and the selection you're on: select some lines and
   ask about "this".
 - **Claude Code: Insert At-Mention** (Ctrl+Alt+K) puts `@file#L3-7` for the

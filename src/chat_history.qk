@@ -1,0 +1,207 @@
+// The chat's history: past conversations as a list in the chat (the clock
+// in its header shows it, again hides it) — newest first, each its first
+// prompt and when, a search box narrowing them by words, × to delete one
+// (asked first); a row clicked shows that conversation and continues it.
+// And the prompt's own history: Up / Down in it go through what was
+// typed in this folder's recent conversations (the IDE keeps what's sent).
+use sys
+use fs
+use time
+use extension
+from .chat use { Chat, sessions_dir, session_title, session_messages, file_lines }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+// The conversations listed, and the ones whose prompts Up / Down go through.
+_LISTED := 100
+_PROMPTED := 10
+_PROMPTS := 200
+
+--- 1797366512 against `now`: "now", "5 min", "3 h", "yesterday", "4 days", else the date. ---
+define ago(at: Int, now: Int) -> String {
+    d := now - at
+    if d < 60 { return "now" }
+    if d < 3600 { return String(d / 60) + " min" }
+    if d < 86400 { return String(d / 3600) + " h" }
+    if d < 2 * 86400 { return "yesterday" }
+    if d < 7 * 86400 { return String(d / 86400) + " days" }
+    m := time.month(at, 0)
+    dd := time.day(at, 0)
+    return String(time.year(at, 0)) + "-" + (m < 10 ? "0" : "") + String(m) + "-" + (dd < 10 ? "0" : "") + String(dd)
+}
+
+--- Whether every word of `query` is in `title` (case ignored; "" matches all). ---
+define title_matches(title: String, query: String) -> Bool {
+    t := title.lower()
+    for w in query.lower().split(" ") {
+        word := String(w).trim()
+        if word != "" and not t.contains(word) { return false }
+    }
+    return true
+}
+
+--- The prompts typed in `lines` (a conversation's .jsonl), in order. ---
+define typed_prompts(lines: List) -> List {
+    out := []
+    for x in session_messages(lines) {
+        m: List = x
+        if String(m[0]) == "user" and String(m[1]).trim() != "" { out.append(String(m[1])) }
+    }
+    return out
+}
+
+extend Chat {
+    --- This folder's conversations, newest first: [mtime, path, id] each. ---
+    define sessions(self) -> List {
+        home := sys.env("HOME")
+        dir := sessions_dir(home, self.ext.folder)
+        found := []
+        if home == "" or not fs.is_dir(dir) { return found }
+        for x in fs.list_dir(dir) {
+            name := String(x)
+            if not name.endswith(".jsonl") { continue }
+            path := fs.join(dir, name)
+            found.append([fs.mtime(path), path, name.substring(0, name.length() - 6)])
+        }
+        found.sort(fn(a, b) { return Int(b[0]) - Int(a[0]) })
+        return found
+    }
+
+    // A conversation's title, read once per change of its file.
+    define _title(self, path: String, at: Int) -> String {
+        k := path + "@" + String(at)
+        if not self._titles.has(k) { self._titles[k] = session_title(path) }
+        return String(self._titles[k])
+    }
+
+    --- The clock: the list shown, or the chat again. ---
+    define toggle_history(self) -> void {
+        self.history_shown = not self.history_shown
+        self.history_query = ""
+        self.render()
+    }
+
+    --- The list's nodes for the search typed: a row per conversation (the current one outlined). ---
+    define history_rows(self) -> List {
+        rows := []
+        now := time.unix_now()
+        some := false
+        for x in self.sessions() {
+            s: List = x
+            title := self._title(String(s[1]), Int(s[0]))
+            if title == "" { continue }
+            some = true
+            if not title_matches(title, self.history_query) { continue }
+            id := String(s[2])
+            row := {"kind": "box", "key": "session:" + id, "click": true, "padding": 8, "radius": 6, "background": "surface",
+                    "tooltip": "Show it and continue it", "children": [
+                {"kind": "row", "spacing": 8, "children": [
+                    {"kind": "text", "text": title, "expand": true},
+                    {"kind": "text", "text": ago(Int(s[0]), now), "color": "muted"},
+                    {"kind": "button", "key": "forget:" + id, "style": "ghost", "text": "×", "tooltip": "Delete this conversation"}]}]}
+            if id == self.session { row["border"] = "accent" }
+            rows.append(row)
+            if rows.length() >= _LISTED { break }
+        }
+        if rows.length() == 0 {
+            rows.append({"kind": "text", "key": "no_sessions", "color": "muted",
+                         "text": some ? "No conversation has all of these words." : "No past conversations in this folder yet."})
+        }
+        return rows
+    }
+
+    --- The view's middle in history mode: the search box's results under it. ---
+    define history_nodes(self) -> List {
+        return [
+            {"kind": "input", "key": "history_search", "lines": 1, "padding": 6, "changes": true, "text": self.history_query,
+             "placeholder": "Search past conversations"},
+            {"kind": "scroll", "key": "sessions", "spacing": 6, "children": self.history_rows()}
+        ]
+    }
+
+    --- A history event (true: it was one). ---
+    define history_event(self, key: String, what: String, value: String) -> Bool {
+        if key == "history" {
+            self.toggle_history()
+        } elif key == "history_search" and what == "change" {
+            self.history_query = value
+            self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+        } elif key == "history_search" and what == "submit" {
+            self.history_query = value
+            rows := self.history_rows()
+            first: Map = rows[0]
+            k := String(first["key"])
+            if k.startswith("session:") { self._open_session(k.substring(8, k.length())) }
+        } elif key.startswith("session:") {
+            self._open_session(key.substring(8, key.length()))
+        } elif key.startswith("forget:") {
+            self.forget_session(key.substring(7, key.length()))
+        } else {
+            return false
+        }
+        return true
+    }
+
+    define _path_of(self, id: String) -> String {
+        return fs.join(sessions_dir(sys.env("HOME"), self.ext.folder), id + ".jsonl")
+    }
+
+    // A row clicked: the chat again, that conversation in it.
+    define _open_session(self, id: String) -> void {
+        path := self._path_of(id)
+        if not fs.is_file(path) { return }
+        self.history_shown = false
+        self.prompts = self.recent_prompts()                  // (its prompts in Up / Down too)
+        self.load_session(path)
+    }
+
+    --- × on a row: deleted (asked first); the conversation shown was it: a new one. ---
+    define forget_session(self, id: String) -> void {
+        path := self._path_of(id)
+        if not fs.is_file(path) { return }
+        title := session_title(path)
+        if self.ext.pick("Delete \"" + title + "\"?", [["Delete", "its file goes: it can't be resumed after"], "Cancel"]) != 0 { return }
+        try {
+            fs.remove(path)
+        } catch (e: Exception) {
+            self.ext.message("Can't delete it: " + e.message)
+            return
+        }
+        if id == self.session or id == self.resume {
+            self.stop()
+            self.session = ""
+            self.resume = ""
+        }
+        self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+    }
+
+    --- The prompts typed in this folder's latest conversations, oldest first (for Up / Down). ---
+    define recent_prompts(self) -> List {
+        found := self.sessions()
+        picked := []
+        for x in found {
+            picked.insert(0, x)                                    // (oldest of them first)
+            if picked.length() >= _PROMPTED { break }
+        }
+        all := []
+        for x in picked {
+            s: List = x
+            got := file_lines(String(s[1]), last=2000)
+            all.append_all(typed_prompts(got[0]))
+        }
+        // (each once, where it was last typed; the last ones)
+        seen := {}
+        out := []
+        i := all.length() - 1
+        while i >= 0 and out.length() < _PROMPTS {
+            p := String(all[i])
+            if not seen.has(p) {
+                seen[p] = true
+                out.insert(0, p)
+            }
+            i = i - 1
+        }
+        return out
+    }
+}

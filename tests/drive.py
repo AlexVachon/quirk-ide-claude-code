@@ -346,15 +346,32 @@ check(pump(lambda: any(m == "view/patch" and p["key"] == "prompt" and p.get("pro
       "Insert At-Mention with the chat open: @file#L2 into its prompt")
 check(find(view["root"], "prompt").get("mentions") is True, "the prompt takes @-mentions")
 
-# History: a past conversation picked, shown, continued with --resume.
+# History: the past conversations listed in the chat, searched, one deleted; one clicked: shown, continued with --resume.
 proj = os.path.join(home, ".claude", "projects", "".join(c if c.isalnum() else "-" for c in work))
 os.makedirs(proj, exist_ok=True)
 with open(os.path.join(proj, "old-one.jsonl"), "w") as f:
     f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "what is two?"}}) + "\n")
     f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Two is 2."}]}}) + "\n")
-answers["input/pick"] = lambda p: 0 if p["items"] and p["items"][0][0] == "what is two?" else -1
+with open(os.path.join(proj, "gone-one.jsonl"), "w") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "delete me later"}}) + "\n")
 view_event("history", "click")
+check(wait_view(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is not None
+                and find(r, "messages") is None and find(r, "prompt") is not None),
+      "history: the conversations listed instead of the transcript")
+check("what is two?" in texts(find(view["root"], "session:old-one")), "history: a row's title, its first prompt")
+view_event("history_search", "change", "TWO what")
+check(wait_view(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is None), "history: searched (every word, any case)")
+view_event("history_search", "change", "nothing like it")
+check(wait_view(lambda r: find(r, "no_sessions") is not None), "history: nothing found, said")
+view_event("history_search", "change", "")
+answers["input/pick"] = lambda p: 0 if [i[0] for i in p["items"]] == ["Delete", "Cancel"] and "delete me later" in p["placeholder"] else -1
+view_event("forget:gone-one", "click")
+check(wait_view(lambda r: find(r, "session:gone-one") is None and find(r, "session:old-one") is not None), "history: one deleted (asked first)")
+check(not os.path.exists(os.path.join(proj, "gone-one.jsonl")), "history: its file gone")
+view_event("session:old-one", "click")
 check(wait_view(lambda r: any(t == "Two is 2." for t in texts(r))), "history: a past conversation shown")
+check(find(view["root"], "sessions") is None, "history: the list hidden again")
+check("what is two?" in find(view["root"], "prompt").get("history", []), "the prompt's Up / Down: what was typed in it")
 check(find(view["root"], "changes") is None, "history: the counts cleared")
 view_event("prompt", "submit", "no edit")
 check(wait_view(lambda r: any(t == "You said: **no edit**" for t in texts(r))), "history: an answer")
@@ -372,8 +389,9 @@ with open(os.path.join(proj, "big-one.jsonl"), "w") as f:
     pad = "x" * 3000
     for i in range(5000):
         f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "answer %d %s" % (i, pad)}]}}) + "\n")
-answers["input/pick"] = lambda p: next((i for i, it in enumerate(p["items"]) if it[0] == "a long one"), -1)
 view_event("history", "click")
+check(wait_view(lambda r: find(r, "session:big-one") is not None), "history: a long one listed")
+view_event("session:big-one", "click")
 check(wait_view(lambda r: any(t.startswith("answer 4999 ") for t in texts(r))), "a long one: its last message shown")
 shown = [t for t in texts(view["root"]) if t.startswith("answer ")]
 check(len(shown) == 300 and shown[0].startswith("answer 4700 "), "a long one: its last 300 messages (%d)" % len(shown))

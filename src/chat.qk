@@ -4,7 +4,8 @@
 // its text streams back into the transcript, its tool uses are lines in
 // it, and what it asks permission for is a card with Allow / Deny (the
 // SDK's control protocol: can_use_tool). The header: the lines its edits
-// added and removed (click: the files), past conversations, a new one.
+// added and removed (click: the files), past conversations (a list in
+// the chat: chat_history.qk), a new one.
 use sys
 use fs
 use io
@@ -12,6 +13,7 @@ use process
 use encoding.json
 use extension
 use .chat_env
+use .chat_history
 
 VIEW := "claude.chat"
 
@@ -384,6 +386,10 @@ struct Chat {
     share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
     commands: List           // its slash commands: [name, description] each (from its initialize answer)
     _env_pending: Bool       // another environment chosen during a turn: started again after it (chat_env.qk)
+    history_shown: Bool      // the past conversations listed instead of the transcript (chat_history.qk)
+    history_query: String    // what's typed in their search box
+    _titles: Map             // a conversation's file and mtime -> its title (read once)
+    prompts: List            // what was typed in recent conversations: the prompt's Up / Down (oldest first)
 
     define __init(self, ext: extension.Extension, command: List, env: Map) -> void {
         self.ext = ext
@@ -411,6 +417,10 @@ struct Chat {
         self.share = true
         self.commands = []
         self._env_pending = false
+        self.history_shown = false
+        self.history_query = ""
+        self._titles = {}
+        self.prompts = null
     }
 
     // ----- the view -----
@@ -428,6 +438,7 @@ struct Chat {
         self.ext.view_open(VIEW, "Claude Code", beside=true)
         if not self.opened {
             self.opened = true
+            if self.prompts == null { self.prompts = self.recent_prompts() }
             self.render()
         }
         if self.proc == null { self.start() }                  // (ready, its commands known: nothing is sent until a message)
@@ -439,13 +450,17 @@ struct Chat {
     }
 
     define tree(self) -> Map {
-        return {"kind": "column", "children": [
-            self._header(),
-            {"kind": "scroll", "key": "messages", "follow": true, "spacing": 12, "children": self._shown()},
-            {"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true,
-             "placeholder": "Ask Claude to edit, explain or fix...   @ for files, / for commands",
-             "toolbar": {"kind": "row", "key": "toolbar", "padding": 4, "spacing": 4, "children": self._toolbar()}}
-        ]}
+        kids := [self._header()]
+        if self.history_shown {
+            kids.append_all(self.history_nodes())
+        } else {
+            kids.append({"kind": "scroll", "key": "messages", "follow": true, "spacing": 12, "children": self._shown()})
+        }
+        kids.append({"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true,
+                     "history": self.prompts != null ? self.prompts : [],
+                     "placeholder": "Ask Claude to edit, explain or fix...   @ for files, / for commands",
+                     "toolbar": {"kind": "row", "key": "toolbar", "padding": 4, "spacing": 4, "children": self._toolbar()}})
+        return {"kind": "column", "children": kids}
     }
 
     define _header(self) -> Map {
@@ -455,8 +470,8 @@ struct Chat {
                          "spans": [{"text": "+" + short_count(self.added), "color": "success"},
                                    {"text": " -" + short_count(self.removed), "color": "error"}]})
         }
-        kids.append({"kind": "button", "key": "history", "style": "ghost", "icon": fs.join(self.ext.path, "icons/history.png"),
-                     "tooltip": "Past conversations"})
+        kids.append({"kind": "button", "key": "history", "style": self.history_shown ? "" : "ghost", "icon": fs.join(self.ext.path, "icons/history.png"),
+                     "tooltip": self.history_shown ? "Back to the conversation" : "Past conversations"})
         kids.append({"kind": "button", "key": "new", "style": "ghost", "icon": fs.join(self.ext.path, "icons/new.png"),
                      "tooltip": "New conversation"})
         return {"kind": "row", "key": "header", "padding": 6, "spacing": 2, "children": kids}
@@ -551,6 +566,7 @@ struct Chat {
             self.opened = false
             return
         }
+        if self.history_event(key, what, _s(e, "value")) { return }
         if key == "prompt" and what == "submit" {
             self.send(_s(e, "value"))
         } elif key == "send" {
@@ -566,8 +582,6 @@ struct Chat {
             self.interrupt()
         } elif key == "new" {
             self.new_chat()
-        } elif key == "history" {
-            self.pick_session()
         } elif key == "changes" {
             self.pick_changed()
         } elif key.startswith("allow:") {
@@ -591,6 +605,8 @@ struct Chat {
     --- `text` sent to Claude (started first if it isn't running). ---
     define send(self, text: String) -> void {
         if text.trim() == "" { return }
+        if self.prompts == null { self.prompts = [] }
+        if self.prompts.length() == 0 or String(self.prompts[self.prompts.length() - 1]) != text { self.prompts.append(text) }   // (the view built again: still in its Up / Down)
         self.add(self.user_node(text))
         if self.proc == null and not self.start() { return }
         content := []
@@ -692,6 +708,7 @@ struct Chat {
         self.session = ""
         self.resume = ""
         self._clear()
+        self.history_shown = false
         self.render()
         self.start()
     }
@@ -707,41 +724,6 @@ struct Chat {
         self.changed = []
         self._status = ""
         self.busy = false
-    }
-
-    --- The clock: a past conversation picked, shown, and continued. ---
-    define pick_session(self) -> void {
-        home := sys.env("HOME")
-        dir := sessions_dir(home, self.ext.folder)
-        if home == "" or not fs.is_dir(dir) {
-            self.ext.message("No past conversations in this folder")
-            return
-        }
-        found := []
-        for x in fs.list_dir(dir) {
-            name := String(x)
-            if not name.endswith(".jsonl") { continue }
-            path := fs.join(dir, name)
-            found.append([fs.mtime(path), path])
-        }
-        found.sort(fn(a, b) { return Int(b[0]) - Int(a[0]) })
-        items := []
-        paths := []
-        for x in found {
-            f: List = x
-            title := session_title(String(f[1]))
-            if title == "" { continue }
-            items.append(title)
-            paths.append(String(f[1]))
-            if items.length() >= 30 { break }
-        }
-        if items.length() == 0 {
-            self.ext.message("No past conversations in this folder")
-            return
-        }
-        i := self.ext.pick("A past conversation", items)
-        if i < 0 { return }
-        self.load_session(String(paths[i]))
     }
 
     --- The conversation in `path` (a .jsonl) shown; the next message continues it. ---
