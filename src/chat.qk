@@ -470,9 +470,9 @@ struct Chat {
                          "spans": [{"text": "+" + short_count(self.added), "color": "success"},
                                    {"text": " -" + short_count(self.removed), "color": "error"}]})
         }
-        kids.append({"kind": "button", "key": "history", "style": self.history_shown ? "" : "ghost", "icon": fs.join(self.ext.path, "icons/history.png"),
+        kids.append({"kind": "button", "key": "history", "style": self.history_shown ? "" : "ghost", "icon": self._icon("history"),
                      "tooltip": self.history_shown ? "Back to the conversation" : "Past conversations"})
-        kids.append({"kind": "button", "key": "new", "style": "ghost", "icon": fs.join(self.ext.path, "icons/new.png"),
+        kids.append({"kind": "button", "key": "new", "style": "ghost", "icon": self._icon("new"),
                      "tooltip": "New conversation"})
         return {"kind": "row", "key": "header", "padding": 6, "spacing": 2, "children": kids}
     }
@@ -494,11 +494,16 @@ struct Chat {
         status := self._status != "" ? self._status : (self.busy ? "Working..." : "")
         kids.append({"kind": "text", "key": "status", "text": status, "color": "muted", "expand": true})
         if self.busy {
-            kids.append({"kind": "button", "key": "stop", "icon": fs.join(self.ext.path, "icons/stop.png"), "tooltip": "Stop what it's doing"})
+            kids.append({"kind": "button", "key": "stop", "icon": self._icon("stop"), "tooltip": "Stop what it's doing"})
         } else {
             kids.append({"kind": "button", "key": "send", "style": "primary", "icon": fs.join(self.ext.path, "icons/send.png"), "tooltip": "Send (Enter)"})
         }
         return kids
+    }
+
+    // A grey icon of icons/ ({light, dark}: a darker one, icons/light/, on a light theme).
+    define _icon(self, name: String) -> Map {
+        return {"light": fs.join(self.ext.path, "icons/light/" + name + ".png"), "dark": fs.join(self.ext.path, "icons/" + name + ".png")}
     }
 
     define _set_toolbar(self) -> void {
