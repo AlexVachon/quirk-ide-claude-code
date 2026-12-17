@@ -1,0 +1,181 @@
+// The model and its effort, as VS Code's: on the line over the prompt, the
+// model is a button — a pick of the models Claude Code offers (its
+// `initialize` answer's `models`), switched at once with `set_model` — and
+// so is the effort beside it, a pick of that model's levels
+// (`apply_flag_settings` effortLevel). What's in force is asked with
+// `get_settings` once it has started. What was picked stays for the next
+// chat (`--model`, `--effort` when it starts again).
+use extension
+from .chat use { Chat }
+from .chat_util use { _s }
+from .chat_header use { model_label }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+--- "high" as the button says it: "High effort". ---
+define effort_label(level: String) -> String {
+    if level == "" { return "" }
+    return level.substring(0, 1).upper() + level.substring(1, level.length()) + " effort"
+}
+
+---
+Of `models` (initialize's), the one `model` is: its `value` ("opus") or
+the model it runs as (`resolvedModel`, "claude-opus-5-5"); null if none.
+The "default" entry is only taken when nothing else matches.
+---
+define model_entry(models: List, model: String) -> Map {
+    fallback: Map = null
+    for x in models {
+        if type(x) != "Map" { continue }
+        m: Map = x
+        if _s(m, "value") == model { return m }
+        if _s(m, "resolvedModel") == model {
+            if _s(m, "value") == "default" {
+                fallback = m
+            } else {
+                return m
+            }
+        }
+    }
+    return fallback
+}
+
+--- The effort levels `entry` offers (none: it has no effort). ---
+define effort_levels(entry: Map) -> List {
+    if entry == null or not entry.has("supportsEffort") or entry["supportsEffort"] != true { return [] }
+    if not entry.has("supportedEffortLevels") or type(entry["supportedEffortLevels"]) != "List" { return [] }
+    out := []
+    for l in entry["supportedEffortLevels"] { out.append(String(l)) }
+    return out
+}
+
+extend Chat {
+    --- initialize's answer: the models it offers. ---
+    define saw_models(self, r: Map) -> void {
+        if r.has("models") and type(r["models"]) == "List" { self.models = r["models"] }
+        // (what's in force: the model it runs as, the effort)
+        self._write({"type": "control_request", "request_id": "settings", "request": {"subtype": "get_settings"}})
+    }
+
+    --- get_settings's answer: the model and effort in force. ---
+    define saw_settings(self, r: Map) -> void {
+        if not r.has("applied") or type(r["applied"]) != "Map" { return }
+        a: Map = r["applied"]
+        if _s(a, "model") != "" { self.model = _s(a, "model") }
+        self.effort = _s(a, "effort")
+        self._set_toolbar()
+    }
+
+    --- The buttons on the line over the prompt: the model (if known), its effort (if it has one). ---
+    define model_buttons(self) -> List {
+        out := []
+        if self.model == "" and self.picked_model == "" { return out }
+        name := self.model != "" ? model_label(self.model) : self.picked_model
+        out.append({"kind": "button", "key": "pick_model", "style": "ghost", "tooltip": "Switch model",
+                    "spans": [{"text": name, "color": "muted"}, {"text": " ▾", "color": "muted"}]})
+        if self.effort != "" and effort_levels(model_entry(self.models, self.model)).length() > 0 {
+            out.append({"kind": "button", "key": "pick_effort", "style": "ghost", "tooltip": "How hard it thinks",
+                        "spans": [{"text": effort_label(self.effort), "color": "muted"}, {"text": " ▾", "color": "muted"}]})
+        }
+        return out
+    }
+
+    --- The model's button: a pick of the models; the one picked switched to. ---
+    define pick_model(self) -> void {
+        if self.models.length() == 0 { return }
+        rows := []
+        now := model_entry(self.models, self.model)
+        for x in self.models {
+            m: Map = x
+            mark := now != null and _s(m, "value") == _s(now, "value") ? "✓ " : "   "
+            rows.append([mark + _s(m, "displayName"), _s(m, "description")])
+        }
+        models := self.models
+        self.ext.request_later("input/pick", {"placeholder": "Switch model", "items": rows}, fn(result, error) {
+            if error != null or result == null { return }
+            i := Int(result)
+            if i < 0 or i >= models.length() { return }
+            m: Map = models[i]
+            self.set_model(_s(m, "value"))
+        })
+    }
+
+    --- Switch to `value` ("opus", "sonnet"...): told now if it's running; the next start uses it too. ---
+    define set_model(self, value: String) -> void {
+        if value == "" { return }
+        self.picked_model = value
+        entry := model_entry(self.models, value)
+        if entry != null and _s(entry, "resolvedModel") != "" { self.model = _s(entry, "resolvedModel") }
+        // (an effort the new model hasn't: none asked for)
+        levels := effort_levels(entry)
+        if self.picked_effort != "" and levels.count(self.picked_effort) == 0 { self.picked_effort = "" }
+        if self.proc != null {
+            self._write({"type": "control_request", "request_id": self._key("setmodel"), "request": {"subtype": "set_model", "model": value}})
+        }
+        self._set_toolbar()
+    }
+
+    --- set_model's answer: the model it runs as now (refused: said). ---
+    define model_answered(self, r: Map) -> void {
+        if _s(r, "subtype") == "error" {
+            self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
+                      "text": "Claude Code didn't switch models: " + (_s(r, "error") != "" ? _s(r, "error") : "refused")})
+        } elif r.has("response") and type(r["response"]) == "Map" and _s(r["response"], "model") != "" {
+            self.model = _s(r["response"], "model")
+        }
+        // (the effort may differ on the new model)
+        self._write({"type": "control_request", "request_id": "settings", "request": {"subtype": "get_settings"}})
+        self._set_toolbar()
+    }
+
+    --- The effort's button: a pick of the model's levels. ---
+    define pick_effort(self) -> void {
+        levels := effort_levels(model_entry(self.models, self.model))
+        if levels.length() == 0 { return }
+        rows := []
+        for l in levels { rows.append([(String(l) == self.effort ? "✓ " : "   ") + effort_label(String(l)), ""]) }
+        self.ext.request_later("input/pick", {"placeholder": "Effort", "items": rows}, fn(result, error) {
+            if error != null or result == null { return }
+            i := Int(result)
+            if i < 0 or i >= levels.length() { return }
+            self.set_effort(String(levels[i]))
+        })
+    }
+
+    --- The effort now `level`: told now if it's running; the next start uses it too. ---
+    define set_effort(self, level: String) -> void {
+        self.picked_effort = level
+        if self.proc != null {
+            id := self._key("effort")
+            self._effort_asks[id] = level
+            self._write({"type": "control_request", "request_id": id,
+                         "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}})
+        } else {
+            self.effort = level
+        }
+        self._set_toolbar()
+    }
+
+    --- apply_flag_settings's answer: the effort shown once it's in force (refused: said). ---
+    define effort_answered(self, id: String, r: Map) -> void {
+        if not self._effort_asks.has(id) { return }
+        level := String(self._effort_asks[id])
+        self._effort_asks.remove(id)
+        if _s(r, "subtype") == "error" {
+            self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
+                      "text": "Claude Code didn't change the effort: " + (_s(r, "error") != "" ? _s(r, "error") : "refused")})
+        } else {
+            self.effort = level
+        }
+        self._set_toolbar()
+    }
+
+    --- What claude starts with for them (what was picked: `--model`, `--effort`). ---
+    define model_args(self) -> List {
+        args := []
+        if self.picked_model != "" { args.append_all(["--model", self.picked_model]) }
+        if self.picked_effort != "" { args.append_all(["--effort", self.picked_effort]) }
+        return args
+    }
+}

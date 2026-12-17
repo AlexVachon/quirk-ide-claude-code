@@ -1,0 +1,34 @@
+# Claude Code for Quirk IDE — todo
+
+What VS Code's Claude Code extension has that this one doesn't yet, in
+the order they're being done. `[ide]` / `[lib]` mark work that lands in
+Quirk IDE or a library rather than here.
+
+## Left to do
+
+- [ ] **Subagents**: what a Task's subagent does (its tool calls, its text)
+      nested under the Task's row, folded, instead of dropped
+      (`parent_tool_use_id`)
+- [ ] **Fix with Claude**: on a Problems row and in an error's quick fixes —
+      the chat opened with the error, the file and the lines around it
+      `[ide]`
+- [ ] **Images in the prompt**: attach an image file (📎, or an `@` of a
+      .png / .jpg), sent as an image block; pasting one from the clipboard
+      needs images in the clipboard `[lib: window]`
+- [ ] **Rewind**: go back to an earlier message — the conversation forked
+      there and the files its edits changed since put back (a snapshot of
+      each file before Claude's first edit of it in each turn)
+- [ ] **Several conversations at once**: each chat in a tab of its own
+      (Claude Code: Open in New Tab), each its own `claude`
+
+## Done
+
+- [x] The model and its effort: picks on the line over the prompt
+      (`initialize`'s `models`, `set_model`, `apply_flag_settings`
+      effortLevel, `get_settings`), kept for the next chat (0.6.0)
+- [x] Auto mode in the permission modes; `initialPermissionMode` (0.5.0)
+- [x] The chat as VS Code's: the permission mode (Shift+Tab), cards with
+      "don't ask again", questions and plans, tool rows that open, edits
+      as inline diffs, todos, thinking, the model and context used (0.4.0)
+- [x] Past conversations (search, delete, resume), prompt history (0.3.0)
+- [x] The folder's chosen environment; snippets (0.2.0)

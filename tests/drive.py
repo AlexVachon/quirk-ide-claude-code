@@ -357,6 +357,36 @@ view_event("mode", "click")
 view_event("mode", "click")
 check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "then round to Ask before edits")
 
+# The model and its effort: buttons on the line over the prompt, each a pick; switched at once.
+check(wait_view(lambda r: find(r, "pick_model") is not None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Opus 5.5 ▾"),
+      "the model's button: Opus 5.5 (get_settings)")
+check("".join(s["text"] for s in find(view["root"], "pick_effort")["spans"]) == "Medium effort ▾", "the effort's button: Medium effort")
+picks = []
+answers["input/pick"] = lambda p: (picks.append(p), [i[0].strip() for i in p["items"]].index("Sonnet 5.5"))[1]
+view_event("pick_model", "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "set_model.json"))) and json.load(open(os.path.join(work, "set_model.json")))["model"] == "sonnet",
+      "a model picked: set_model sonnet")
+check(picks and [i[0] for i in picks[0]["items"]][:3] == ["   Default (recommended)", "✓ Opus 5.5", "   Sonnet 5.5"]
+      and picks[0]["items"][2][1] == "Most efficient", "the pick: the models, the one in use ticked, what each is for")
+check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "the model's button: Sonnet 5.5")
+picks.clear()
+answers["input/pick"] = lambda p: (picks.append(p), 2)[1]
+view_event("pick_effort", "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "flag_settings.json")))
+      and json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"effortLevel": "high"}, "an effort picked: apply_flag_settings high")
+check(picks and [i[0] for i in picks[0]["items"]] == ["   Low effort", "✓ Medium effort", "   High effort"], "the effort's pick: the model's levels, the one in force ticked")
+check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_effort")["spans"]) == "High effort ▾"), "the effort's button: High effort")
+# A model without effort: no effort button.
+answers["input/pick"] = lambda p: 3
+view_event("pick_model", "click")
+check(wait_view(lambda r: find(r, "pick_effort") is None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Haiku 4.5 ▾"),
+      "Haiku 4.5: no effort button")
+answers["input/pick"] = lambda p: 2
+view_event("pick_model", "click")
+check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "back to Sonnet 5.5")
+answers["input/pick"] = lambda p: -1        # (cancelled: nothing changes)
+view_event("pick_model", "click")
+
 # A command: the card has Claude Code's suggestion; "don't ask again" sends it back.
 view_event("prompt", "submit", "bash: run it")
 check(wait_view(lambda r: any("Allow Claude to use Bash?" in t for t in texts(r))), "a command's card")
@@ -496,6 +526,9 @@ check(any(t.startswith("Earlier messages aren't shown") for t in texts(view["roo
 # New conversation: the transcript emptied.
 view_event("new", "click")
 check(wait_view(lambda r: not any("Two is 2." in t for t in texts(r)) and find(r, "empty") is not None), "new chat: the transcript emptied")
+check(wait_until(lambda: "--model" in json.load(open(os.path.join(work, "argv.json")))), "new chat: claude started again")
+argv = json.load(open(os.path.join(work, "argv.json")))
+check(argv[argv.index("--model") + 1] == "sonnet" and "--effort" not in argv, "... with the model picked (--model sonnet; Haiku's no effort dropped it)")
 
 # A newer client replaces this one.
 ws2, _, resp2 = connect(lock["authToken"])

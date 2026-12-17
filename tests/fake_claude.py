@@ -13,6 +13,21 @@ json.dump(sys.argv[1:], open(os.path.join(os.getcwd(), "argv.json"), "w"))
 json.dump({k: os.environ.get(k) for k in ["VIRTUAL_ENV", "QUIRK_HOME", "PATH", "CLAUDE_CODE_SSE_PORT"]},
           open(os.path.join(os.getcwd(), "env.json"), "w"))
 session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "fake-session"
+# The models it offers (as initialize answers), what it runs as and its effort (--model, --effort; set_model, apply_flag_settings).
+MODELS = [{"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)", "description": "Opus 5.5 · For complex work",
+           "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
+          {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5", "description": "For complex work",
+           "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
+          {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5", "description": "Most efficient",
+           "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
+          {"value": "claude-haiku-4-5-20251001", "resolvedModel": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5", "description": "Fastest"}]
+def resolved(v):
+    return next((m["resolvedModel"] for m in MODELS if m["value"] == v), v)
+model = resolved(sys.argv[sys.argv.index("--model") + 1]) if "--model" in sys.argv else "claude-opus-5-5"
+effort = sys.argv[sys.argv.index("--effort") + 1] if "--effort" in sys.argv else "medium"
+def record(name, value):
+    json.dump(value, open(os.path.join(os.getcwd(), name + ".tmp"), "w"))
+    os.replace(os.path.join(os.getcwd(), name + ".tmp"), os.path.join(os.getcwd(), name + ".json"))
 started = False
 n = 0
 for line in sys.stdin:
@@ -20,7 +35,24 @@ for line in sys.stdin:
     if m.get("type") == "control_request" and m["request"]["subtype"] == "initialize":
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
             "commands": [{"name": "compact", "description": "Clear history but keep a summary", "argumentHint": "<instructions>"},
-                         {"name": "review", "description": "Review a pull request", "aliases": ["rv"]}]}}})
+                         {"name": "review", "description": "Review a pull request", "aliases": ["rv"]}], "models": MODELS}}})
+        continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "get_settings":
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
+            "applied": {"model": model, "effort": effort if model != "claude-haiku-4-5-20251001" else None}}}})
+        continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "set_model":
+        model = resolved(m["request"]["model"])
+        record("set_model", m["request"])
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"model": model}}})
+        continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "apply_flag_settings":
+        if m["request"]["settings"].get("effortLevel") == "max":
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": m["request_id"], "error": "max isn't offered"}})
+            continue
+        effort = m["request"]["settings"].get("effortLevel", effort)
+        record("flag_settings", m["request"])
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
         continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "interrupt":
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
@@ -40,7 +72,7 @@ for line in sys.stdin:
     if not started:
         started = True
         mode = sys.argv[sys.argv.index("--permission-mode") + 1] if "--permission-mode" in sys.argv else "default"
-        out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "permissionMode": mode})
+        out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode})
     n += 1
     text = m["message"]["content"][-1]["text"]
     json.dump(m["message"]["content"], open(os.path.join(os.getcwd(), "content.json"), "w"))
@@ -78,6 +110,11 @@ for line in sys.stdin:
         req.update(extra)
         out({"type": "control_request", "request_id": "req%d" % n, "request": req})
         answer = json.loads(sys.stdin.readline())
+        while answer.get("type") == "control_request":      # (asked meanwhile, as the real one answers: get_settings after a switch)
+            sub = answer["request"]["subtype"]
+            res = {"applied": {"model": model, "effort": effort}} if sub == "get_settings" else {}
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": answer["request_id"], "response": res}})
+            answer = json.loads(sys.stdin.readline())
         json.dump(answer, open(os.path.join(os.getcwd(), "answer.tmp"), "w"))
         os.replace(os.path.join(os.getcwd(), "answer.tmp"), os.path.join(os.getcwd(), "answer.json"))     # (whole when it's seen)
         allowed = answer["response"]["response"]["behavior"] == "allow"

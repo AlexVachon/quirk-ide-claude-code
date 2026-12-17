@@ -44,8 +44,12 @@ your PATH.
   edits**, **Yes, and manually approve edits** or **No, keep planning**.
   Type in the box to say what to change in it.
 - The line over the box: a spinner and the seconds while Claude works
-  ("Waiting for you" while a card waits). At its right, the model and how
-  full its context is (`Opus 5.5 · 23% context`).
+  ("Waiting for you" while a card waits). At its right, the model, its
+  effort and how full its context is (`Opus 5.5 ▾  Medium effort ▾  23%
+  context`). Click the model for the ones Claude Code offers, with what
+  each is for; it switches at once, mid-conversation. Click the effort
+  for the model's levels (Low, Medium, High). What you pick stays for
+  the next chat (⊕).
 - Each message tells Claude the file you're on, or the lines you've
   selected, as VS Code's does. The chip under the box shows which
   (`main.qk:3-7`); click it to stop sending it.
@@ -157,7 +161,8 @@ The test plays both sides, the IDE and the CLI. It checks:
 - the chat, against a fake `claude` (`tests/fake_claude.py`): a message
   streamed back, a permission card allowed (the file edited, +2 -1 in the
   header) and denied, the mode (Shift+Tab, its button; Auto mode, and
-  refused), a command's card
+  refused), the model and effort picks (switched at once, kept for a new
+  chat), a command's card
   with its "don't ask again", a row opened, a question answered, a plan
   (its thinking and todos) kept planning with typed feedback and then
   approved, a past conversation resumed (`--resume`), a new chat;

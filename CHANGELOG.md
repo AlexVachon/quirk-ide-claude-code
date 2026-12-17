@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **The model and its effort**, as VS Code's: on the line over the
+  prompt, the model is a button (a pick of the models Claude Code
+  offers, with what each is for; switched at once) and so is its effort
+  (the model's levels). What's picked stays for the next chat.
+
 ## 0.5.0
 
 - **Auto mode** in the permission modes (Shift+Tab, after Plan mode):

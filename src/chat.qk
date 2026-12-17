@@ -21,6 +21,7 @@ use .chat_modes
 use .chat_ask
 use .chat_header
 use .chat_stream
+use .chat_model
 
 VIEW := "claude.chat"
 
@@ -52,7 +53,12 @@ struct Chat {
     mode: String             // the permission mode: default, acceptEdits, plan, auto (chat_modes.qk)
     _mode_asks: Map          // a set_permission_mode's request id -> the mode before it (an error: back to it)
     title: String            // the conversation's ("": none yet)
-    model: String            // its model's id (from its init)
+    model: String            // its model's id (from its init, get_settings, set_model)
+    models: List             // the models it offers (initialize's: value, displayName, description, supportedEffortLevels...)
+    effort: String           // the effort in force ("": not known)
+    picked_model: String     // the model picked in the chat ("": its own default) — the next start too
+    picked_effort: String    // ... and the effort
+    _effort_asks: Map        // an apply_flag_settings's request id -> the effort asked for
     ctx_used: Int            // the tokens in its context (the last message's usage)
     ctx_window: Int          // ... of how many
     _busy_since: Int         // when it started working (s)
@@ -97,6 +103,11 @@ struct Chat {
         self._mode_asks = {}
         self.title = ""
         self.model = ""
+        self.models = []
+        self.effort = ""
+        self.picked_model = ""
+        self.picked_effort = ""
+        self._effort_asks = {}
         self.ctx_used = 0
         self.ctx_window = 200000
         self._busy_since = 0
@@ -239,6 +250,10 @@ struct Chat {
                 self.ext.view_patch(VIEW, "prompt", props={"text": ""})
                 self.send(text)
             }
+        } elif key == "pick_model" {
+            self.pick_model()
+        } elif key == "pick_effort" {
+            self.pick_effort()
         } elif key == "context" {
             self.share = not self.share
             self._set_toolbar()
@@ -319,6 +334,7 @@ struct Chat {
                          "--include-partial-messages", "--permission-prompt-tool", "stdio"])
         if self.resume != "" { args.append_all(["--resume", self.resume]) }
         if self.mode != "default" { args.append_all(["--permission-mode", self.mode]) }
+        args.append_all(self.model_args())
         if fs.exists("/bin/bash") and not self.command[0].contains("/") {
             // (a login shell's PATH: where nvm put claude)
             // (QUIRK_IDE_PATH: the chosen environments' folders first again, after .bashrc — chat_env.qk)
@@ -343,6 +359,7 @@ struct Chat {
 
     --- Its initialize answer: the slash commands (and their aliases) for the prompt's completion. ---
     define _initialized(self, r: Map) -> void {
+        self.saw_models(r)
         if not r.has("commands") or type(r["commands"]) != "List" { return }
         out := []
         for c in r["commands"] {

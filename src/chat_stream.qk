@@ -105,6 +105,10 @@ extend Chat {
         } elif kind == "control_response" {
             r: Map = mm.has("response") and type(mm["response"]) == "Map" ? mm["response"] : {}
             if _s(r, "request_id") == "init" and r.has("response") and type(r["response"]) == "Map" { self._initialized(r["response"]) }
+            rid := _s(r, "request_id")
+            if rid == "settings" and r.has("response") and type(r["response"]) == "Map" { self.saw_settings(r["response"]) }
+            if rid.startswith("setmodel") { self.model_answered(r) }
+            if rid.startswith("effort") { self.effort_answered(rid, r) }
             if _s(r, "request_id").startswith("mode") {
                 self.mode_answered(_s(r, "request_id"), _s(r, "subtype") == "error" ? (_s(r, "error") != "" ? _s(r, "error") : "refused") : "")
             }

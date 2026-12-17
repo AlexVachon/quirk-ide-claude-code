@@ -131,12 +131,11 @@ extend Chat {
         } elif self._status != "" {
             left = [{"text": self._status, "color": "muted"}]
         }
-        parts := []
-        if self.model != "" { parts.append(model_label(self.model)) }
+        out := [{"kind": "text", "key": "status", "spans": left.length() > 0 ? left : [{"text": ""}], "expand": true}]
+        out.append_all(self.model_buttons())             // (the model and its effort: picks, chat_model.qk)
         ctx := context_text(self.ctx_used, self.ctx_window)
-        if ctx != "" { parts.append(ctx) }
-        return [{"kind": "text", "key": "status", "spans": left.length() > 0 ? left : [{"text": ""}], "expand": true},
-                {"kind": "text", "key": "model", "text": " · ".join(parts), "color": "muted"}]
+        out.append({"kind": "text", "key": "model", "text": ctx, "color": "muted"})
+        return out
     }
 
     --- It started working: the clock from now. ---
