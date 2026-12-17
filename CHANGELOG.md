@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- The model, effort and Rewind choices open as a menu under their
+  button (what each is for on a dimmer line, ✓ the one in force), as
+  VS Code's, not in the box at the top of the window. Needs Quirk IDE
+  on Quirk 7.139.0. An older IDE still shows its quick pick.
+
 ## 0.11.0
 
 - **Rewind**, as VS Code's: each message you send gets a Rewind button.

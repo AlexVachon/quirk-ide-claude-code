@@ -1,6 +1,7 @@
 // The chat's helpers: what its rows say about a tool and its result,
 // counts, the conversations' files (read for the history and resumed),
 // the selection and the @-mentions told to Claude.
+use extension
 use sys
 use fs
 use io
@@ -365,4 +366,35 @@ define fix_text(folder: String, args: Map) -> String {
     message := _s(args, "message").split("\n")[0]
     return "Fix this " + severity + " in @" + path + "#L" + String(first) + "-" + String(line + 2)
            + " (line " + String(line) + ", col " + String(col) + "): " + String(message).trim()
+}
+
+---
+A choice of `items` ({text, detail, checked} each, or "-") in a menu under
+button `key` of view `view` (input/menu, as VS Code's); an IDE without
+menus: its quick pick, `placeholder` over it. `on_pick(i)` with the item
+picked (none: not called).
+---
+define choose(ext: extension.Extension, view: String, key: String, placeholder: String, items: List, on_pick: Callable) -> void {
+    ext.request_later("input/menu", {"view": view, "key": key, "items": items}, fn(result, error) {
+        if error == null {
+            if result != null and Int(result) >= 0 { on_pick(Int(result)) }
+            return
+        }
+        rows := []
+        index := []
+        i := 0
+        for x in items {
+            if type(x) == "Map" {
+                it: Map = x
+                rows.append([(it.has("checked") and it["checked"] == true ? "✓ " : "   ") + _s(it, "text"), _s(it, "detail")])
+                index.append(i)
+            }
+            i = i + 1
+        }
+        ext.request_later("input/pick", {"placeholder": placeholder, "items": rows}, fn(r2, e2) {
+            if e2 != null or r2 == null { return }
+            j := Int(r2)
+            if j >= 0 and j < index.length() { on_pick(Int(index[j])) }
+        })
+    })
 }

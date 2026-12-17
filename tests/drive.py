@@ -39,12 +39,18 @@ def ide_messages():
         ide_buf = ide_buf[end + 4 + size:]
     return out
 
+NO_METHOD = object()
+
 def ide_handle(m):
     if "method" in m:
         seen.append((m["method"], m.get("params")))
         if "id" in m:
             f = answers.get(m["method"])
-            ide_send({"jsonrpc": "2.0", "id": m["id"], "result": f(m.get("params") or {}) if f else None})
+            got = f(m.get("params") or {}) if f else None
+            if got is NO_METHOD:                # (an older IDE: it hasn't this request)
+                ide_send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "no such method " + m["method"]}})
+            else:
+                ide_send({"jsonrpc": "2.0", "id": m["id"], "result": got})
         return None
     return m
 
@@ -351,40 +357,47 @@ check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "
 open(os.path.join(work, "no_auto"), "w").write("")
 for _ in range(3): view_event("mode", "click")
 check(wait_view(lambda r: any(t == "Claude Code didn't switch modes: Auto mode is not available" for t in texts(r))), "auto refused: the reason shown")
-check(any(t == "● Plan mode" for t in texts(view["root"])), "auto refused: back to Plan mode")
+check(wait_view(lambda r: any(t == "● Plan mode" for t in texts(r))), "auto refused: back to Plan mode")
 os.remove(os.path.join(work, "no_auto"))
 view_event("mode", "click")
 view_event("mode", "click")
 check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "then round to Ask before edits")
 
-# The model and its effort: buttons on the line over the prompt, each a pick; switched at once.
+# The model and its effort: buttons on the line over the prompt, each a menu under it; switched at once.
 check(wait_view(lambda r: find(r, "pick_model") is not None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Opus 5.5 ▾"),
       "the model's button: Opus 5.5 (get_settings)")
 check("".join(s["text"] for s in find(view["root"], "pick_effort")["spans"]) == "Medium effort ▾", "the effort's button: Medium effort")
 picks = []
-answers["input/pick"] = lambda p: (picks.append(p), [i[0].strip() for i in p["items"]].index("Sonnet 5.5"))[1]
+answers["input/menu"] = lambda p: (picks.append(p), [i["text"] for i in p["items"]].index("Sonnet 5.5"))[1]
 view_event("pick_model", "click")
 check(wait_until(lambda: os.path.exists(os.path.join(work, "set_model.json"))) and json.load(open(os.path.join(work, "set_model.json")))["model"] == "sonnet",
       "a model picked: set_model sonnet")
-check(picks and [i[0] for i in picks[0]["items"]][:3] == ["   Default (recommended)", "✓ Opus 5.5", "   Sonnet 5.5"]
-      and picks[0]["items"][2][1] == "Most efficient", "the pick: the models, the one in use ticked, what each is for")
+check(picks and picks[0]["view"] == "claude.chat" and picks[0]["key"] == "pick_model"
+      and [(i["text"], i["checked"]) for i in picks[0]["items"]][:3] == [("Default (recommended)", False), ("Opus 5.5", True), ("Sonnet 5.5", False)]
+      and picks[0]["items"][2]["detail"] == "Most efficient", "the menu under the model's button: the models, the one in use ticked, what each is for")
 check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "the model's button: Sonnet 5.5")
 picks.clear()
-answers["input/pick"] = lambda p: (picks.append(p), 2)[1]
+answers["input/menu"] = lambda p: (picks.append(p), 2)[1]
 view_event("pick_effort", "click")
 check(wait_until(lambda: os.path.exists(os.path.join(work, "flag_settings.json")))
       and json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"effortLevel": "high"}, "an effort picked: apply_flag_settings high")
-check(picks and [i[0] for i in picks[0]["items"]] == ["   Low effort", "✓ Medium effort", "   High effort"], "the effort's pick: the model's levels, the one in force ticked")
+check(picks and picks[0]["key"] == "pick_effort" and [(i["text"], i["checked"]) for i in picks[0]["items"]]
+      == [("Low effort", False), ("Medium effort", True), ("High effort", False)], "the effort's menu: the model's levels, the one in force ticked")
 check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_effort")["spans"]) == "High effort ▾"), "the effort's button: High effort")
 # A model without effort: no effort button.
-answers["input/pick"] = lambda p: 3
+answers["input/menu"] = lambda p: 3
 view_event("pick_model", "click")
 check(wait_view(lambda r: find(r, "pick_effort") is None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Haiku 4.5 ▾"),
       "Haiku 4.5: no effort button")
-answers["input/pick"] = lambda p: 2
+# (an IDE without menus: its quick pick, ticked as before)
+answers["input/menu"] = lambda p: NO_METHOD
+answers["input/pick"] = lambda p: (picks.append(p), 2)[1]
+picks.clear()
 view_event("pick_model", "click")
-check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "back to Sonnet 5.5")
-answers["input/pick"] = lambda p: -1        # (cancelled: nothing changes)
+check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "no menus in the IDE: its pick instead — back to Sonnet 5.5")
+check(picks and picks[0]["items"][2] == ["   Sonnet 5.5", "Most efficient"] and picks[0]["items"][3][0] == "✓ Haiku 4.5", "... the pick ticked as the menu")
+del answers["input/menu"]
+answers["input/menu"] = lambda p: -1        # (closed: nothing changes)
 view_event("pick_model", "click")
 
 # A command: the card has Claude Code's suggestion; "don't ask again" sends it back.
@@ -694,7 +707,7 @@ check(wait_view(lambda r: user_key(r, "change a.txt") and ("rewind:" + user_key(
       "the message sent: a Rewind button")
 key = user_key(view["root"], "change a.txt")
 picks = []
-answers["input/pick"] = lambda p: picks.append([r[0] + " | " + r[1] for r in p["items"]]) or 0
+answers["input/menu"] = lambda p: picks.append([r["text"] + " | " + r["detail"] for r in p["items"]] + ([] if p["key"].startswith("rewind:u") else ["BAD KEY " + p["key"]])) or 0
 view_event("rewind:" + key, "click")
 check(wait_until(lambda: os.path.exists(os.path.join(work, "rewind_conversation.json"))), "picked: the conversation rewound")
 check(picks and picks[0][0] == "Rewind the code and the conversation | a.txt · +2 −1" and len(picks[0]) == 3,

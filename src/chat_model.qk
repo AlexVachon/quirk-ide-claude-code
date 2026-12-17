@@ -7,7 +7,7 @@
 // chat (`--model`, `--effort` when it starts again).
 use extension
 from .chat use { Chat }
-from .chat_util use { _s }
+from .chat_util use { _s, choose }
 from .chat_header use { model_label }
 
 // The chat's view (chat.qk's VIEW).
@@ -81,20 +81,18 @@ extend Chat {
         return out
     }
 
-    --- The model's button: a pick of the models; the one picked switched to. ---
+    --- The model's button: a menu of the models under it (what each is for, ✓ the one in force); the one picked switched to. ---
     define pick_model(self) -> void {
         if self.models.length() == 0 { return }
-        rows := []
+        items := []
         now := model_entry(self.models, self.model)
         for x in self.models {
             m: Map = x
-            mark := now != null and _s(m, "value") == _s(now, "value") ? "✓ " : "   "
-            rows.append([mark + _s(m, "displayName"), _s(m, "description")])
+            items.append({"text": _s(m, "displayName"), "detail": _s(m, "description"),
+                          "checked": now != null and _s(m, "value") == _s(now, "value")})
         }
         models := self.models
-        self.ext.request_later("input/pick", {"placeholder": "Switch model", "items": rows}, fn(result, error) {
-            if error != null or result == null { return }
-            i := Int(result)
+        choose(self.ext, _VIEW, "pick_model", "Switch model", items, fn(i: Int) {
             if i < 0 or i >= models.length() { return }
             m: Map = models[i]
             self.set_model(_s(m, "value"))
@@ -129,15 +127,13 @@ extend Chat {
         self._set_toolbar()
     }
 
-    --- The effort's button: a pick of the model's levels. ---
+    --- The effort's button: a menu of the model's levels under it. ---
     define pick_effort(self) -> void {
         levels := effort_levels(model_entry(self.models, self.model))
         if levels.length() == 0 { return }
-        rows := []
-        for l in levels { rows.append([(String(l) == self.effort ? "✓ " : "   ") + effort_label(String(l)), ""]) }
-        self.ext.request_later("input/pick", {"placeholder": "Effort", "items": rows}, fn(result, error) {
-            if error != null or result == null { return }
-            i := Int(result)
+        items := []
+        for l in levels { items.append({"text": effort_label(String(l)), "checked": String(l) == self.effort}) }
+        choose(self.ext, _VIEW, "pick_effort", "Effort", items, fn(i: Int) {
             if i < 0 or i >= levels.length() { return }
             self.set_effort(String(levels[i]))
         })

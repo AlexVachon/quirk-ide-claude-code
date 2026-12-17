@@ -9,7 +9,7 @@
 // its text back in the prompt (and its pictures attached) to change and
 // send again.
 from .chat use { Chat }
-from .chat_util use { _s }
+from .chat_util use { _s, choose }
 
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"
@@ -122,13 +122,11 @@ extend Chat {
     // The pick of what to rewind, from the dry run's answer `r`; the one picked done.
     define _rewind_pick(self, key: String, r: Map) -> void {
         choices := rewind_choices(r)
-        rows := []
-        for c in choices { rows.append([String((c as List)[1]), String((c as List)[2])]) }
+        items := []
+        for c in choices { items.append({"text": String((c as List)[1]), "detail": String((c as List)[2])}) }
         uuid := self._uuids.has(key) ? String(self._uuids[key]) : ""
         if uuid == "" { return }
-        self.ext.request_later("input/pick", {"placeholder": "Rewind to before this message", "items": rows}, fn(result, error) {
-            if error != null or result == null { return }
-            i := Int(result)
+        choose(self.ext, _VIEW, "rewind:" + key, "Rewind to before this message", items, fn(i: Int) {
             if i < 0 or i >= choices.length() { return }
             what := String((choices[i] as List)[0])
             if what == "both" or what == "code" {
