@@ -4,7 +4,7 @@
 # reads the Problems, and runs in the folder's chosen environment.
 name = "claude-code"                 # its id (settings: "extensions.claude-code.*")
 display_name = "Claude Code"
-version = "0.8.0"
+version = "0.9.0"
 description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
 publisher = "AlexVachon"
 repository = "github.com/AlexVachon/quirk-ide-claude-code"

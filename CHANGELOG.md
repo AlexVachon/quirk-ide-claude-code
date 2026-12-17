@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- **Pictures in the prompt**: the paperclip in the prompt's toolbar
+  picks one of the folder's pictures (PNG, JPEG, GIF, WebP). It shows as
+  a chip until it's sent (click the chip to drop it). An `@` of a
+  picture sends it too. Claude gets them as images, not as files to
+  read. They show small in your message. One over 3.75 MB isn't sent,
+  and the chat says so.
+
 ## 0.8.0
 
 - **Fix with Claude**, in an error's quick fixes (the lightbulb, Ctrl+.)

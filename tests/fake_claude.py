@@ -74,7 +74,9 @@ for line in sys.stdin:
         mode = sys.argv[sys.argv.index("--permission-mode") + 1] if "--permission-mode" in sys.argv else "default"
         out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode})
     n += 1
-    text = m["message"]["content"][-1]["text"]
+    content = m["message"]["content"]
+    pictures = [c for c in content if c.get("type") == "image"]
+    text = content[-1]["text"] if content[-1].get("type") == "text" else "%d picture%s" % (len(pictures), "" if len(pictures) == 1 else "s")
     json.dump(m["message"]["content"], open(os.path.join(os.getcwd(), "content.json"), "w"))
     for piece in ["You said: ", "**" + text + "**"]:
         out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}})
@@ -107,7 +109,7 @@ for line in sys.stdin:
             out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": [{"type": "text", "text": "There are two files."}]}]}})
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue
-    if text.startswith("no edit"):
+    if text.startswith("no edit") or text.startswith("Fix this") or text.startswith("what are") or text.startswith("and @"):
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue
     if text.split(":")[0] in ("bash", "ask", "plan"):

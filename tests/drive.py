@@ -599,6 +599,8 @@ proc.wait(timeout=10)
 # the lines around it @-mentioned (and so sent with it).
 proc = subprocess.Popen(["quirk", "run", "main.qk"], cwd=here, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 ide_buf = b""; seen[:] = []; answers_got[:] = []
+terms = []
+answers["terminal/open"] = lambda p: terms.append(p) or 1
 work = tempfile.mkdtemp(prefix="claude-fix-")
 with open(os.path.join(work, "a.qk"), "w") as f:
     f.write("".join("line %d\n" % i for i in range(1, 11)))
@@ -609,12 +611,50 @@ ide_request("command/run", {"id": "claude.fix", "args": {"path": os.path.join(wo
                                                          "message": "bad name 'x'\nmore", "severity": "error"}})
 want = "Fix this error in @a.qk#L3-7 (line 5, col 3): bad name 'x'"
 check(wait_view(lambda r: any(t == "You said: **" + want + "**" for t in texts(r))), "Fix with Claude: the chat asked to fix it")
-check(not any(m == "terminal/open" for m, p in seen), "... in the chat, not a terminal (useTerminal)")
+check(terms == [], "... in the chat, not a terminal (useTerminal)")
 content = json.load(open(os.path.join(work, "content.json")))
 check(any("line 3" in c["text"] and "line 7" in c["text"] and "line 8" not in c["text"] for c in content[:-1]),
       "... lines 3-7 sent with it")
 ide_request("command/run", {"id": "claude.fix", "args": None})
 check(pump(lambda: any(m == "ide/message" and "no problem" in p["text"] for m, p in seen), 10), "no problem given: said so")
+
+# Pictures: 📎 offers the folder's (not node_modules'), the one picked a chip (✕ drops it); sent as image blocks
+# with an @-mentioned one, shown small in the message; one too big: said so, not sent.
+import base64, shutil
+icon = os.path.join(here, "icon.png")
+shutil.copy(icon, os.path.join(work, "a.png"))
+os.makedirs(os.path.join(work, "sub")); os.makedirs(os.path.join(work, "node_modules"))
+with open(os.path.join(work, "sub", "b.jpg"), "wb") as f: f.write(b"\xff\xd8\xff\xe0 not really a jpeg")
+shutil.copy(icon, os.path.join(work, "node_modules", "c.png"))
+with open(os.path.join(work, "big.png"), "wb") as f: f.write(b"\0" * 3800000)
+picks = []
+answers["input/pick"] = lambda p: picks.append([r[0] for r in p["items"]]) or 2
+view_event("attach", "click")
+check(wait_view(lambda r: find(r, "unattach:0") is not None), "📎: a picture picked, its chip in the toolbar")
+check(picks == [["a.png", "big.png", "b.jpg"]], "... offered the folder's pictures, not node_modules' (%s)" % picks)
+check("b.jpg" in "".join(texts(find(view["root"], "unattach:0"))), "... the chip names it")
+view_event("attach", "click")
+check(wait_view(lambda r: find(r, "unattach:0") is not None and find(r, "unattach:1") is None), "picked again: still one")
+answers["input/pick"] = lambda p: 0
+view_event("attach", "click")
+check(wait_view(lambda r: find(r, "unattach:1") is not None), "another: two chips")
+view_event("unattach:1", "click")
+check(wait_view(lambda r: find(r, "unattach:1") is None and find(r, "unattach:0") is not None), "✕: dropped")
+view_event("prompt", "submit", "what are these? @a.png")
+check(wait_view(lambda r: any(t == "You said: **what are these? @a.png**" for t in texts(r))), "sent with pictures: answered")
+content = json.load(open(os.path.join(work, "content.json")))
+pics = [c for c in content if c["type"] == "image"]
+check([p["source"]["media_type"] for p in pics] == ["image/jpeg", "image/png"], "... the attached one, then the @-mentioned one")
+check(pics[1]["source"]["data"] == base64.b64encode(open(icon, "rb").read()).decode(), "... base64, byte for byte")
+check(content[-1] == {"type": "text", "text": "what are these? @a.png"} and not any("a.png" in c.get("text", "") for c in content[:-1]),
+      "... the text last, no note for the picture")
+check(find(view["root"], "unattach:0") is None, "... the chips gone")
+check(any(t == "![b.jpg](" + os.path.join(work, "sub", "b.jpg") + ")" for t in texts(view["root"])), "... shown small in the message")
+view_event("prompt", "submit", "and @big.png")
+check(pump(lambda: any(m == "ide/message" and "too big" in p["text"] for m, p in seen), 10), "too big: said so")
+check(wait_view(lambda r: any(t == "You said: **and @big.png**" for t in texts(r))), "... the text sent all the same")
+content = json.load(open(os.path.join(work, "content.json")))
+check(not any(c["type"] == "image" for c in content), "... without it")
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 proc.wait(timeout=10)

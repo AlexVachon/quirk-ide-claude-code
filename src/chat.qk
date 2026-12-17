@@ -23,6 +23,8 @@ use .chat_header
 use .chat_stream
 use .chat_model
 use .chat_agents
+use .chat_images
+from .chat_images use { mentioned_image }
 
 VIEW := "claude.chat"
 
@@ -68,6 +70,7 @@ struct Chat {
     _err: String             // its stderr (shown when it exits on its own)
     place: Map               // where the user is: {path, start, end, text} — the file and selection last seen (null: none)
     share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
+    attached: List           // the pictures the next message sends (the paperclip; chat_images.qk)
     commands: List           // its slash commands: [name, description] each (from its initialize answer)
     _env_pending: Bool       // another environment chosen during a turn: started again after it (chat_env.qk)
     history_shown: Bool      // the past conversations listed instead of the transcript (chat_history.qk)
@@ -117,6 +120,7 @@ struct Chat {
         self._err = ""
         self.place = null
         self.share = true
+        self.attached = []
         self.commands = []
         self._env_pending = false
         self.history_shown = false
@@ -223,9 +227,17 @@ struct Chat {
         self._set_toolbar()
     }
 
-    define user_node(self, text: String) -> Map {
+    --- A message of yours: its text, and its pictures small under it. ---
+    define user_node(self, text: String, images: List = []) -> Map {
+        child: Map = {"kind": "markdown", "text": text}
+        if images.length() > 0 {
+            kids := []
+            if text.trim() != "" { kids.append(child) }
+            kids.append(self.image_thumbs(images))
+            child = {"kind": "column", "spacing": 8, "children": kids}
+        }
         return {"kind": "box", "key": self._key("u"), "background": "surface", "border": "border", "radius": 6,
-                "padding": 10, "child": {"kind": "markdown", "text": text}}
+                "padding": 10, "child": child}
     }
 
     // ----- what happens in it -----
@@ -247,10 +259,14 @@ struct Chat {
             self.ext.view_patch(VIEW, "prompt", props={"insert": key == "at" ? "@" : "/"})
         } elif key == "send" {
             text := self._prompt_text()
-            if text.trim() != "" {
+            if text.trim() != "" or self.attached.length() > 0 {
                 self.ext.view_patch(VIEW, "prompt", props={"text": ""})
                 self.send(text)
             }
+        } elif key == "attach" {
+            self.attach_image()
+        } elif key.startswith("unattach:") {
+            self.unattach(Int(key.substring(9, key.length())))
         } elif key == "pick_model" {
             self.pick_model()
         } elif key == "pick_effort" {
@@ -301,24 +317,48 @@ struct Chat {
 
     --- `text` sent to Claude (started first if it isn't running). ---
     define send(self, text: String) -> void {
-        if text.trim() == "" { return }
+        if text.trim() == "" and self.attached.length() == 0 { return }
         if self.prompts == null { self.prompts = [] }
-        if self.prompts.length() == 0 or String(self.prompts[self.prompts.length() - 1]) != text { self.prompts.append(text) }   // (the view built again: still in its Up / Down)
-        self.remember_prompt(text)
-        self.add(self.user_node(text))
-        if self.reply_waiting(text) { return }                 // (a card waiting: this answers it)
-        self.name_it(text)
+        if text.trim() != "" {
+            if self.prompts.length() == 0 or String(self.prompts[self.prompts.length() - 1]) != text { self.prompts.append(text) }   // (the view built again: still in its Up / Down)
+            self.remember_prompt(text)
+        }
+        if self.reply_waiting(text) {                          // (a card waiting: this answers it; the pictures wait for the next)
+            self.add(self.user_node(text))
+            return
+        }
+        pictures := self.message_images(text)
+        sent := []
+        blocks := []
+        for x in pictures {
+            pb: List = x
+            if type(pb[1]) == "String" {
+                self.ext.message(String(pb[1]))
+            } else {
+                sent.append(pb[0])
+                blocks.append(pb[1])
+            }
+        }
+        self.attached = []
+        if text.trim() == "" and blocks.length() == 0 {         // (only pictures, none of them sent)
+            self._set_toolbar()
+            return
+        }
+        self.add(self.user_node(text, sent))
+        if text.trim() != "" { self.name_it(text) }
         if self.proc == null and not self.start() { return }
         content := []
         note := self.share and not text.startswith("/") ? context_note(self.place) : ""     // (a slash command: alone, as typed)
         if note != "" { content.append({"type": "text", "text": note}) }
         if not text.startswith("/") {
             for m in mentions(text) {
+                if mentioned_image(self.ext.folder, String(m)) != "" { continue }     // (a picture: sent as one)
                 about := mention_note(self.ext.folder, String(m))
                 if about != "" { content.append({"type": "text", "text": about}) }
             }
         }
-        content.append({"type": "text", "text": text})
+        content.append_all(blocks)
+        if text.trim() != "" { content.append({"type": "text", "text": text}) }
         self._write({"type": "user", "message": {"role": "user", "content": content},
                      "parent_tool_use_id": null, "session_id": self.session})
         self.busy = true

@@ -79,6 +79,9 @@ your PATH.
 - **Claude Code: Insert At-Mention** (Ctrl+Alt+K) puts `@file#L3-7` for the
   lines you've selected into the chat's prompt (with the chat open), or
   tells a terminal Claude.
+- **Pictures**: the paperclip in the prompt's toolbar attaches one of the
+  folder's pictures (PNG, JPEG, GIF, WebP), and so does an `@` of one
+  (`@docs/screenshot.png`). Claude sees the picture itself.
 - **Fix with Claude**: in an error's quick fixes (the lightbulb, Ctrl+.)
   and on a problem's right-click in Problems. The chat opens and asks
   Claude to fix it, with the file and the lines around it

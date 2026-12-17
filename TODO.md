@@ -6,9 +6,10 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **Images in the prompt**: attach an image file (📎, or an `@` of a
-      .png / .jpg), sent as an image block; pasting one from the clipboard
-      needs images in the clipboard `[lib: window]`
+- [ ] **A picture pasted** into the prompt (Ctrl+V of a screenshot):
+      attached as the paperclip's are — needs images in the clipboard
+      `[lib: window]`, and the view's input telling the extension
+      `[ide]`
 - [ ] **Rewind**: go back to an earlier message — the conversation forked
       there and the files its edits changed since put back (a snapshot of
       each file before Claude's first edit of it in each turn)
@@ -17,6 +18,9 @@ Quirk IDE or a library rather than here.
 
 ## Done
 
+- [x] Pictures in the prompt: the paperclip (a pick of the folder's
+      pictures, chips until sent) and an `@` of one, sent as image
+      blocks, shown small in the message (0.9.0)
 - [x] Fix with Claude: in an error's quick fixes and a problem's
       right-click, the chat asked to fix it with the lines around it
       (the IDE's `editor/quickfix` / `problems/context` menus) (0.8.0)

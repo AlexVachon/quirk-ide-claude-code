@@ -1,0 +1,149 @@
+// Images in the prompt: the paperclip picks one of the folder's pictures (PNG, JPEG,
+// GIF, WebP) — a chip for each in the prompt's toolbar, × to drop it — and
+// an `@` of one is a picture too; sent as image blocks before the text
+// (base64, 3.75 MB at most: the API's 5 MB once encoded), and shown small
+// in the message.
+use fs
+use encoding.base64
+from .chat use { Chat }
+from .chat_util use { mentions }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+// The biggest picture sent (its bytes; base64 makes it 4/3 bigger).
+MAX_IMAGE_BYTES := 3750000
+
+// How many of the folder's pictures the paperclip offers, and the folders it doesn't look in.
+_MAX_FOUND := 500
+_SKIPPED := ["node_modules", "site-packages", "__pycache__", "target", "dist", "build", "venv"]
+
+--- The media type of an image file ("image/png"...), "" when `path` isn't one Claude reads. ---
+define image_type(path: String) -> String {
+    p := path.lower()
+    if p.endswith(".png") { return "image/png" }
+    if p.endswith(".jpg") or p.endswith(".jpeg") { return "image/jpeg" }
+    if p.endswith(".gif") { return "image/gif" }
+    if p.endswith(".webp") { return "image/webp" }
+    return ""
+}
+
+--- `m` (an @-mention, a path relative to `folder` or not, maybe "#L…" or punctuation after it) as a picture's full path, "" when it isn't one. ---
+define mentioned_image(folder: String, m: String) -> String {
+    while m.endswith(",") or m.endswith(".") or m.endswith(")") or m.endswith(":") or m.endswith(";") { m = m.substring(0, m.length() - 1) }
+    at := m.find("#")
+    if at >= 0 { m = m.substring(0, at) }
+    if image_type(m) == "" { return "" }
+    full := m.startswith("/") ? m : fs.join(folder, m)
+    return fs.is_file(full) ? full : ""
+}
+
+--- The image block for the picture at `path`, or a String: why it can't be sent. ---
+define image_block(path: String) -> Any {
+    kind := image_type(path)
+    if kind == "" { return fs.basename(path) + " isn't a PNG, JPEG, GIF or WebP picture" }
+    if not fs.is_file(path) { return fs.basename(path) + " isn't there any more" }
+    if fs.size(path) > MAX_IMAGE_BYTES { return fs.basename(path) + " is too big to send (3.75 MB at most)" }
+    data := ""
+    try {
+        data = base64.encode(fs.read_text(path))
+    } catch (e: Exception) {
+        return "Can't read " + fs.basename(path)
+    }
+    return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}
+}
+
+--- The folder's pictures (relative paths, sorted), the first `limit`: not in hidden or build folders. ---
+define folder_images(folder: String, limit: Int = _MAX_FOUND) -> List {
+    out := []
+    todo := [""]
+    while todo.length() > 0 and out.length() < limit {
+        rel := String(todo[0])
+        todo.remove_at(0)
+        names := fs.list_dir(rel == "" ? folder : fs.join(folder, rel))
+        names.sort()
+        for n in names {
+            name := String(n)
+            if name.startswith(".") { continue }
+            sub := rel == "" ? name : rel + "/" + name
+            full := fs.join(folder, sub)
+            if fs.is_dir(full) {
+                if _SKIPPED.count(name) == 0 { todo.append(sub) }
+            } elif image_type(name) != "" and out.length() < limit {
+                out.append(sub)
+            }
+        }
+    }
+    return out
+}
+
+extend Chat {
+    --- The paperclip: a pick of the folder's pictures; the one picked attached to the next message. ---
+    define attach_image(self) -> void {
+        found := folder_images(self.ext.folder)
+        if found.length() == 0 {
+            self.ext.message("No pictures (PNG, JPEG, GIF, WebP) in this folder to attach")
+            return
+        }
+        rows := []
+        for f in found { rows.append([fs.basename(String(f)), fs.dirname(String(f))]) }
+        self.ext.request_later("input/pick", {"placeholder": "Attach a picture", "items": rows}, fn(result, error) {
+            if error != null or result == null { return }
+            i := Int(result)
+            if i < 0 or i >= found.length() { return }
+            self.attach(fs.join(self.ext.folder, String(found[i])))
+        })
+    }
+
+    --- `path` attached to the next message (once). ---
+    define attach(self, path: String) -> void {
+        if self.attached.count(path) == 0 { self.attached.append(path) }
+        self._set_toolbar()
+    }
+
+    --- The `i`th attachment dropped (its chip's ×). ---
+    define unattach(self, i: Int) -> void {
+        if i >= 0 and i < self.attached.length() { self.attached.remove_at(i) }
+        self._set_toolbar()
+    }
+
+    --- The prompt toolbar's chips for the attachments: each "▪ name ×", clicked: dropped. ---
+    define attachment_chips(self) -> List {
+        out := []
+        i := 0
+        for p in self.attached {
+            out.append({"kind": "button", "key": "unattach:" + String(i), "style": "ghost", "tooltip": String(p) + " (click: don't send it)",
+                        "spans": [{"text": "▪ ", "color": "accent"}, {"text": fs.basename(String(p)), "color": "text"}, {"text": "  ×", "color": "muted"}]})
+            i = i + 1
+        }
+        return out
+    }
+
+    ---
+    The pictures a message sends: the attachments, then the ones `text`
+    @-mentions — each [path, block] (block a String: why it can't be sent).
+    ---
+    define message_images(self, text: String) -> List {
+        paths := []
+        for p in self.attached { if paths.count(String(p)) == 0 { paths.append(String(p)) } }
+        if not text.startswith("/") {
+            for m in mentions(text) {
+                full := mentioned_image(self.ext.folder, String(m))
+                if full != "" and paths.count(full) == 0 { paths.append(full) }
+            }
+        }
+        out := []
+        for p in paths { out.append([p, image_block(String(p))]) }
+        return out
+    }
+
+    --- A sent message's pictures, small, in a row under its text. ---
+    define image_thumbs(self, paths: List) -> Map {
+        kids := []
+        for p in paths {
+            kids.append({"kind": "box", "width": 120, "radius": 4, "tooltip": String(p),
+                         "child": {"kind": "markdown", "text": "![" + fs.basename(String(p)) + "](" + String(p) + ")"}})
+        }
+        return {"kind": "row", "spacing": 6, "children": kids}
+    }
+}
