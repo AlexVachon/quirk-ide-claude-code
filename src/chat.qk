@@ -24,6 +24,7 @@ use .chat_stream
 use .chat_model
 use .chat_agents
 use .chat_images
+use .chat_rewind
 from .chat_images use { mentioned_image }
 
 VIEW := "claude.chat"
@@ -72,6 +73,9 @@ struct Chat {
     share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
     attached: List           // the pictures the next message sends (the paperclip, pasted; chat_images.qk)
     _paste_dir: String       // where pasted pictures are kept ("": none yet)
+    _unreplayed: List        // the keys of the messages sent that Claude Code hasn't echoed yet (their uuids: chat_rewind.qk)
+    _uuids: Map              // a sent message's key -> its uuid (Rewind)
+    _user_parts: Map         // a sent message's key -> [text, pictures] (drawn again with its Rewind button)
     _pasted: Int             // how many were pasted (their names)
     commands: List           // its slash commands: [name, description] each (from its initialize answer)
     _env_pending: Bool       // another environment chosen during a turn: started again after it (chat_env.qk)
@@ -94,6 +98,9 @@ struct Chat {
         self.opened = false
         self._buf = ""
         self._messages = []
+        self._unreplayed = []
+        self._uuids = {}
+        self._user_parts = {}
         self._n = 0
         self._stream_key = ""
         self._stream_text = ""
@@ -232,16 +239,15 @@ struct Chat {
     }
 
     --- A message of yours: its text, and its pictures small under it. ---
-    define user_node(self, text: String, images: List = []) -> Map {
-        child: Map = {"kind": "markdown", "text": text}
-        if images.length() > 0 {
-            kids := []
-            if text.trim() != "" { kids.append(child) }
-            kids.append(self.image_thumbs(images))
-            child = {"kind": "column", "spacing": 8, "children": kids}
-        }
-        return {"kind": "box", "key": self._key("u"), "background": "surface", "border": "border", "radius": 6,
-                "padding": 10, "child": child}
+    define user_node(self, text: String, images: List = [], key: String = "") -> Map {
+        kids := []
+        if text.trim() != "" or images.length() == 0 { kids.append({"kind": "markdown", "text": text}) }
+        if images.length() > 0 { kids.append(self.image_thumbs(images)) }
+        if key == "" { key = self._key("u") }
+        rewind := self.rewind_button(key)                      // (once Claude Code has said its id: chat_rewind.qk)
+        if rewind != null { kids.append({"kind": "row", "children": [{"kind": "spacer", "size": 0, "expand": true}, rewind]}) }
+        return {"kind": "box", "key": key, "background": "surface", "border": "border", "radius": 6,
+                "padding": 10, "spacing": 8, "children": kids}
     }
 
     // ----- what happens in it -----
@@ -269,6 +275,8 @@ struct Chat {
             }
         } elif key == "prompt" and what == "picture" {
             self.paste_picture(_s(e, "value"))
+        } elif key.startswith("rewind:") {
+            self.rewind(key.substring(7, key.length()))
         } elif key == "attach" {
             self.attach_image()
         } elif key.startswith("unattach:") {
@@ -350,7 +358,10 @@ struct Chat {
             self._set_toolbar()
             return
         }
-        self.add(self.user_node(text, sent))
+        node := self.user_node(text, sent)
+        self.add(node)
+        self._user_parts[String(node["key"])] = [text, sent]
+        self._unreplayed.append(String(node["key"]))
         if text.trim() != "" { self.name_it(text) }
         if self.proc == null and not self.start() { return }
         content := []
@@ -378,7 +389,8 @@ struct Chat {
         args := []
         args.append_all(self.command)
         args.append_all(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                         "--include-partial-messages", "--permission-prompt-tool", "stdio", "--forward-subagent-text"])
+                         "--include-partial-messages", "--permission-prompt-tool", "stdio", "--forward-subagent-text",
+                         "--replay-user-messages"])
         if self.resume != "" { args.append_all(["--resume", self.resume]) }
         if self.mode != "default" { args.append_all(["--permission-mode", self.mode]) }
         args.append_all(self.model_args())
@@ -390,7 +402,10 @@ struct Chat {
             args = wrapped
         }
         try {
-            self.proc = process.spawn(args, cwd=self.ext.folder, env=self.env)
+            env := {}
+            for k in self.env.keys() { env[String(k)] = self.env[String(k)] }
+            env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "1"       // (Rewind: the files as they were before each message)
+            self.proc = process.spawn(args, cwd=self.ext.folder, env=env)
         } catch (e: Exception) {
             self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error", "text": "Couldn't start Claude Code (" + String(self.command[0]) + "): " + e.message})
             self.proc = null
@@ -465,6 +480,9 @@ struct Chat {
 
     define _clear(self) -> void {
         self._messages = []
+        self._unreplayed = []
+        self._uuids = {}
+        self._user_parts = {}
         self._asks = {}
         self._tools = {}
         self._tool_keys = {}

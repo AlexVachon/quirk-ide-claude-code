@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.0
+
+- **Rewind**, as VS Code's: each message you send gets a Rewind button.
+  It offers to put back the code (the files Claude edited since, as they
+  were before that message: Claude Code's file checkpoints), the
+  conversation (that message and everything after it gone), or both,
+  with the files and lines it would change. Rewinding the conversation
+  puts what you typed back in the prompt, its pictures attached again,
+  to change and send again.
+
 ## 0.10.0
 
 - **A picture pasted** into the prompt (Ctrl+V of a screenshot, or of

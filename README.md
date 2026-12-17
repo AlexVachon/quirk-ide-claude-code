@@ -83,6 +83,11 @@ your PATH.
   folder's pictures (PNG, JPEG, GIF, WebP), and so does an `@` of one
   (`@docs/screenshot.png`), and so does pasting one (Ctrl+V of a
   screenshot). Claude sees the picture itself.
+- **Rewind**: the button on a message you sent goes back to before it.
+  Pick the code (the files Claude edited since, put back), the
+  conversation (that message and the rest gone, its text back in the
+  prompt) or both. Messages of a past conversation opened from the
+  history have no button.
 - **Fix with Claude**: in an error's quick fixes (the lightbulb, Ctrl+.)
   and on a problem's right-click in Problems. The chat opens and asks
   Claude to fix it, with the file and the lines around it

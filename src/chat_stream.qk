@@ -97,6 +97,10 @@ extend Chat {
                 self.subagent_message(mm)
                 return
             }
+            if mm.has("isReplay") and mm["isReplay"] == true {          // (a message sent, echoed with its uuid: Rewind)
+                self.saw_replay(mm)
+                return
+            }
             if mm.has("message") and type(mm["message"]) == "Map" { self._tool_results(mm["message"]) }
         } elif kind == "result" {
             self.saw_result(mm)
@@ -117,6 +121,7 @@ extend Chat {
             rid := _s(r, "request_id")
             if rid == "settings" and r.has("response") and type(r["response"]) == "Map" { self.saw_settings(r["response"]) }
             if rid.startswith("setmodel") { self.model_answered(r) }
+            if rid.startswith("rw") { self.rewind_answered(rid, r) }
             if rid.startswith("effort") { self.effort_answered(rid, r) }
             if _s(r, "request_id").startswith("mode") {
                 self.mode_answered(_s(r, "request_id"), _s(r, "subtype") == "error" ? (_s(r, "error") != "" ? _s(r, "error") : "refused") : "")

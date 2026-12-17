@@ -6,14 +6,14 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **Rewind**: go back to an earlier message — the conversation forked
-      there and the files its edits changed since put back (a snapshot of
-      each file before Claude's first edit of it in each turn)
 - [ ] **Several conversations at once**: each chat in a tab of its own
       (Claude Code: Open in New Tab), each its own `claude`
 
 ## Done
 
+- [x] Rewind: a button on each message sent (`--replay-user-messages`
+      uuids); the code (`rewind_files`, dry run first; file checkpoints
+      on), the conversation (`rewind_conversation`), or both (0.11.0)
 - [x] A picture pasted (Ctrl+V): window 1.19.0's `clipboard_image()`,
       the IDE's input `pictures: true` sending a "picture" event
       (base64 PNG); thumbnails shown from WSL too (0.10.0)

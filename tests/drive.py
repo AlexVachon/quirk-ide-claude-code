@@ -670,6 +670,47 @@ pics = [c for c in content if c["type"] == "image"]
 check(len(pics) == 1 and pics[0]["source"]["data"] == base64.b64encode(open(icon, "rb").read()).decode(), "... as the image pasted")
 view_event("prompt", "picture", base64.b64encode(b"not a png").decode())
 check(pump(lambda: any(m == "ide/message" and "can't be read" in p["text"] for m, p in seen), 10), "not a PNG: said so, not attached")
+
+# Rewind: a message's button once claude has echoed it; clicked, a dry run, then the pick — the code and the
+# conversation: a.txt as it was, the message and what came after gone, its text back in the prompt.
+argv = json.load(open(os.path.join(work, "argv.json")))
+cenv = json.load(open(os.path.join(work, "env.json")))
+check("--replay-user-messages" in argv and cenv["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "1", "claude started with --replay-user-messages and file checkpoints")
+with open(os.path.join(work, "a.txt"), "w") as f: f.write("one\n")
+view_event("prompt", "submit", "change a.txt")
+check(wait_view(lambda r: any(k.startswith("allow:") for k in all_keys(r))), "an edit asked")
+view_event([k for k in all_keys(view["root"]) if k.startswith("allow:")][0], "click")
+check(wait_until(lambda: open(os.path.join(work, "a.txt")).read() == "uno\ndos\n"), "... allowed: a.txt edited")
+def user_key(r, text):
+    def walk(n):
+        if not isinstance(n, dict): return None
+        if n.get("key", "").startswith("u") and any(t == text for t in texts(n)): return n["key"]
+        for c in n.get("children", []) + ([n["child"]] if "child" in n else []):
+            k = walk(c)
+            if k: return k
+        return None
+    return walk(r)
+check(wait_view(lambda r: user_key(r, "change a.txt") and ("rewind:" + user_key(r, "change a.txt")) in all_keys(r) and find(r, "stop") is None),
+      "the message sent: a Rewind button")
+key = user_key(view["root"], "change a.txt")
+picks = []
+answers["input/pick"] = lambda p: picks.append([r[0] + " | " + r[1] for r in p["items"]]) or 0
+view_event("rewind:" + key, "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "rewind_conversation.json"))), "picked: the conversation rewound")
+check(picks and picks[0][0] == "Rewind the code and the conversation | a.txt · +2 −1" and len(picks[0]) == 3,
+      "... the pick offered the code and the conversation (a.txt · +2 −1), each alone (%s)" % picks)
+check(json.load(open(os.path.join(work, "rewind_files.json")))["user_message_id"].startswith("user-"), "... the files rewound to that message")
+check(open(os.path.join(work, "a.txt")).read() == "one\n", "... a.txt as it was")
+check(wait_view(lambda r: user_key(r, "change a.txt") is None and find(r, "prompt").get("text") == "change a.txt"),
+      "... the message gone from the transcript, its text back in the prompt")
+check(user_key(view["root"], "what is pasted?") is not None, "... the ones before it kept")
+view_event("prompt", "submit", "no edit: just talk")
+check(wait_view(lambda r: user_key(r, "no edit: just talk") and ("rewind:" + user_key(r, "no edit: just talk")) in all_keys(r) and find(r, "stop") is None),
+      "another message: its Rewind button")
+picks[:] = []
+view_event("rewind:" + user_key(view["root"], "no edit: just talk"), "click")
+check(wait_view(lambda r: user_key(r, "no edit: just talk") is None), "no file changed since: rewound")
+check(picks == [["Rewind the conversation | No file changed since"]], "... only the conversation offered (%s)" % picks)
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 proc.wait(timeout=10)

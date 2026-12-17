@@ -10,7 +10,7 @@ def out(m):
     sys.stdout.flush()
 
 json.dump(sys.argv[1:], open(os.path.join(os.getcwd(), "argv.json"), "w"))
-json.dump({k: os.environ.get(k) for k in ["VIRTUAL_ENV", "QUIRK_HOME", "PATH", "CLAUDE_CODE_SSE_PORT"]},
+json.dump({k: os.environ.get(k) for k in ["VIRTUAL_ENV", "QUIRK_HOME", "PATH", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"]},
           open(os.path.join(os.getcwd(), "env.json"), "w"))
 session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "fake-session"
 # The models it offers (as initialize answers), what it runs as and its effort (--model, --effort; set_model, apply_flag_settings).
@@ -30,6 +30,9 @@ def record(name, value):
     os.replace(os.path.join(os.getcwd(), name + ".tmp"), os.path.join(os.getcwd(), name + ".json"))
 started = False
 n = 0
+checkpoints = {}
+said = {}
+sent_order = []
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("type") == "control_request" and m["request"]["subtype"] == "initialize":
@@ -54,6 +57,36 @@ for line in sys.stdin:
         record("flag_settings", m["request"])
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
         continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "rewind_files":
+        # (Rewind: a.txt as it was when that message came — its checkpoint)
+        req = m["request"]
+        snap = checkpoints.get(req["user_message_id"])
+        apath = os.path.join(os.getcwd(), "a.txt")
+        now = open(apath).read() if os.path.exists(apath) else None
+        if req["user_message_id"] not in checkpoints:
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": m["request_id"], "error": "No checkpoint"}})
+        elif req.get("dry_run"):
+            changed = now != snap
+            ins = len(set((now or "").splitlines()) - set((snap or "").splitlines())) if changed else 0
+            dels = len(set((snap or "").splitlines()) - set((now or "").splitlines())) if changed else 0
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
+                "canRewind": True, "filesChanged": [apath] if changed else [], "insertions": ins, "deletions": dels}}})
+        else:
+            if snap is None:
+                if os.path.exists(apath): os.remove(apath)
+            else:
+                open(apath, "w").write(snap)
+            record("rewind_files", req)
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"canRewind": True}}})
+        continue
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "rewind_conversation":
+        req = m["request"]
+        record("rewind_conversation", req)
+        uid = req["target_message_uuid"]
+        gone = [u for u in sent_order[sent_order.index(uid):]] if uid in sent_order else []
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
+            "rewound": bool(gone), "targetMessageUuid": uid, "prefillText": "<ide_selection>a note</ide_selection>\n" + said.get(uid, ""), "removedUserMessageUuids": gone}}})
+        continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "interrupt":
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Interrupted"})
@@ -75,6 +108,14 @@ for line in sys.stdin:
         out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode})
     n += 1
     content = m["message"]["content"]
+    if "--replay-user-messages" in sys.argv:
+        # (echoed with its uuid, as the real one does: Rewind; a.txt checkpointed as it is now)
+        uid = "user-%d" % n
+        apath = os.path.join(os.getcwd(), "a.txt")
+        checkpoints[uid] = open(apath).read() if os.path.exists(apath) else None
+        said[uid] = content[-1].get("text", "") if content[-1].get("type") == "text" else ""
+        sent_order.append(uid)
+        out({"type": "user", "isReplay": True, "uuid": uid, "session_id": session, "parent_tool_use_id": None, "message": m["message"]})
     pictures = [c for c in content if c.get("type") == "image"]
     text = content[-1]["text"] if content[-1].get("type") == "text" else "%d picture%s" % (len(pictures), "" if len(pictures) == 1 else "s")
     json.dump(m["message"]["content"], open(os.path.join(os.getcwd(), "content.json"), "w"))

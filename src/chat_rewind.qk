@@ -1,0 +1,165 @@
+// Rewind, as VS Code's: each message you sent has a Rewind button (once
+// Claude Code has said its id: `--replay-user-messages` echoes it back with
+// its uuid). Clicked: what its edits since changed is asked first
+// (`rewind_files` dry_run: the files, lines added and removed), then a
+// pick — the code and the conversation, the conversation only, the code
+// only. The code: the files as they were before that message (Claude
+// Code's file checkpoints, CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING).
+// The conversation: that message and all after it gone (`rewind_conversation`),
+// its text back in the prompt (and its pictures attached) to change and
+// send again.
+from .chat use { Chat }
+from .chat_util use { _s }
+
+// The chat's view (chat.qk's VIEW).
+_VIEW := "claude.chat"
+
+--- What a rewind would put back, said in a few words: "a.qk and 2 more · +4 −1". ---
+define rewind_summary(r: Map) -> String {
+    files: List = r.has("filesChanged") and type(r["filesChanged"]) == "List" ? r["filesChanged"] : []
+    if files.length() == 0 { return "" }
+    parts := String(files[0]).replace("\\", "/").split("/")
+    name := String(parts[parts.length() - 1])
+    out := files.length() == 1 ? name : name + " and " + String(files.length() - 1) + " more"
+    plus := r.has("insertions") and r["insertions"] != null ? Int(r["insertions"]) : 0
+    minus := r.has("deletions") and r["deletions"] != null ? Int(r["deletions"]) : 0
+    return out + " · +" + String(plus) + " −" + String(minus)
+}
+
+--- The choices a rewind offers ([what, label, detail] each), given the dry run's answer `r` (null: none). ---
+define rewind_choices(r: Map) -> List {
+    can := r != null and r.has("canRewind") and r["canRewind"] == true
+    summary := r != null ? rewind_summary(r) : ""
+    if not can or summary == "" {
+        why := can ? "No file changed since" : "Its files can't be put back (" + (r != null and _s(r, "error") != "" ? _s(r, "error") : "no checkpoint") + ")"
+        return [["conversation", "Rewind the conversation", why]]
+    }
+    return [["both", "Rewind the code and the conversation", summary],
+            ["conversation", "Rewind the conversation only", "The files stay as they are"],
+            ["code", "Rewind the code only", summary + " · the conversation goes on"]]
+}
+
+extend Chat {
+    --- Claude Code echoed a message sent (its uuid): the oldest one waiting for it gets its Rewind button. ---
+    define saw_replay(self, m: Map) -> void {
+        if self._unreplayed.length() == 0 { return }
+        key := String(self._unreplayed[0])
+        self._unreplayed.remove_at(0)
+        uuid := _s(m, "uuid")
+        if uuid == "" { return }
+        self._uuids[key] = uuid
+        self._set_user_node(key)
+    }
+
+    // The user message `key` drawn again (its Rewind button shown while there's an id and nothing is running).
+    define _set_user_node(self, key: String) -> void {
+        if not self._user_parts.has(key) { return }
+        parts: List = self._user_parts[key]
+        node := self.user_node(String(parts[0]), parts[1], key=key)
+        for i: Int in 0..self._messages.length() {
+            n: Map = self._messages[i]
+            if _s(n, "key") == key {
+                self._messages[i] = node
+                if self.opened { self.ext.view_patch(_VIEW, key, children=node["children"]) }
+                return
+            }
+        }
+    }
+
+    --- The Rewind button for user message `key` (null: it can't be rewound yet). ---
+    define rewind_button(self, key: String) -> Map {
+        if not self._uuids.has(key) { return null }
+        return {"kind": "button", "key": "rewind:" + key, "style": "ghost", "text": "Rewind",
+                "tooltip": "Go back to before this message: its edits since undone, or the conversation, or both"}
+    }
+
+    --- Rewind clicked on user message `key`: what it would put back asked, then the pick. ---
+    define rewind(self, key: String) -> void {
+        if not self._uuids.has(key) { return }
+        if self.busy {
+            self.ext.message("Claude is working — stop it (or wait) before rewinding")
+            return
+        }
+        if self.proc == null and not self.start() { return }
+        self._write({"type": "control_request", "request_id": "rwdry:" + key,
+                     "request": {"subtype": "rewind_files", "user_message_id": String(self._uuids[key]), "dry_run": true}})
+    }
+
+    --- Claude Code answered a rewind's request (its id "rwdry:", "rwfiles:", "rwconv:" and the message's key). ---
+    define rewind_answered(self, rid: String, r: Map) -> void {
+        at := rid.find(":")
+        what := rid.substring(0, at)
+        key := rid.substring(at + 1, rid.length())
+        failed := _s(r, "subtype") == "error"
+        answer: Map = r.has("response") and type(r["response"]) == "Map" ? r["response"] : {}
+        if what == "rwdry" {
+            if failed { answer = {"canRewind": false, "error": _s(r, "error")} }
+            self._rewind_pick(key, answer)
+        } elif what == "rwfiles" {
+            if failed or (answer.has("canRewind") and answer["canRewind"] == false) {
+                self.ext.message("Couldn't put the files back: " + (_s(r, "error") != "" ? _s(r, "error") : _s(answer, "error")))
+            } else {
+                self.ext.message("The files are back as they were before that message")
+            }
+        } elif what == "rwconv" {
+            if failed or not (answer.has("rewound") and answer["rewound"] == true) {
+                self.ext.message("Couldn't rewind the conversation: " + (_s(r, "error") != "" ? _s(r, "error") : "refused"))
+                return
+            }
+            // (what you typed back in the prompt, its pictures attached again — not prefillText: it has the notes sent with it)
+            text := _s(answer, "prefillText")
+            if self._user_parts.has(key) {
+                parts: List = self._user_parts[key]
+                text = String(parts[0])
+                for p in (parts[1] as List) { if self.attached.count(String(p)) == 0 { self.attached.append(String(p)) } }
+            }
+            self._cut_at(key)
+            if self.opened { self.ext.view_patch(_VIEW, "prompt", props={"text": text}) }
+            self._set_toolbar()
+        }
+    }
+
+    // The pick of what to rewind, from the dry run's answer `r`; the one picked done.
+    define _rewind_pick(self, key: String, r: Map) -> void {
+        choices := rewind_choices(r)
+        rows := []
+        for c in choices { rows.append([String((c as List)[1]), String((c as List)[2])]) }
+        uuid := self._uuids.has(key) ? String(self._uuids[key]) : ""
+        if uuid == "" { return }
+        self.ext.request_later("input/pick", {"placeholder": "Rewind to before this message", "items": rows}, fn(result, error) {
+            if error != null or result == null { return }
+            i := Int(result)
+            if i < 0 or i >= choices.length() { return }
+            what := String((choices[i] as List)[0])
+            if what == "both" or what == "code" {
+                self._write({"type": "control_request", "request_id": "rwfiles:" + key,
+                             "request": {"subtype": "rewind_files", "user_message_id": uuid}})
+            }
+            if what == "both" or what == "conversation" {
+                self._write({"type": "control_request", "request_id": "rwconv:" + key,
+                             "request": {"subtype": "rewind_conversation", "target_message_uuid": uuid}})
+            }
+        })
+    }
+
+    // The transcript cut at user message `key`: it and everything after it gone.
+    define _cut_at(self, key: String) -> void {
+        cut := -1
+        for i: Int in 0..self._messages.length() {
+            n: Map = self._messages[i]
+            if _s(n, "key") == key {
+                cut = i
+                break
+            }
+        }
+        if cut < 0 { return }
+        gone := self._messages.slice(cut, self._messages.length())
+        self._messages = self._messages.slice(0, cut)
+        for g in gone {
+            k := _s(g as Map, "key")
+            if self._uuids.has(k) { self._uuids.remove(k) }
+            if self._user_parts.has(k) { self._user_parts.remove(k) }
+        }
+        if self.opened { self.ext.view_patch(_VIEW, "messages", children=self._shown()) }
+    }
+}
