@@ -116,6 +116,7 @@ extend Chat {
             self._cut_at(key)
             if self.opened { self.ext.view_patch(_VIEW, "prompt", props={"text": text}) }
             self._set_toolbar()
+            self._set_attachments()
         }
     }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0
+
+- **Attached pictures, as VS Code's**: each one is a chip at the top of
+  the prompt box, over the text and with a line under it — its
+  thumbnail, its name, its size (494×620) and × to drop it. Many of them
+  wrap onto more lines instead of pushing the toolbar's buttons (the
+  mode, the model, @, /, Send) out of the box. Click a chip to see the
+  picture big in the middle of the chat (Escape, its × or a click
+  outside closes it). Needs the Quirk IDE from 2026-12-17: an older one
+  doesn't show the chips (the pictures are still sent).
+
 ## 0.13.0
 
 - **The model picker, as VS Code's**: one chip in the prompt's toolbar

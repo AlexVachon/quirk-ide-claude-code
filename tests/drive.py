@@ -241,7 +241,7 @@ view = {"root": None}
 def find(n, key):
     if not isinstance(n, dict): return None
     if n.get("key") == key: return n
-    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []):
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []) + ([n["header"]] if "header" in n else []):
         f = find(c, key)
         if f: return f
     return None
@@ -270,7 +270,7 @@ def texts(n):
     out = []
     if "text" in n: out.append(str(n["text"]))
     if "spans" in n: out.append("".join(s["text"] for s in n["spans"]))
-    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []):
+    for c in n.get("children", []) + ([n["child"]] if "child" in n else []) + ([n["toolbar"]] if "toolbar" in n else []) + ([n["header"]] if "header" in n else []):
         out += texts(c)
     return out
 
@@ -674,16 +674,28 @@ with open(os.path.join(work, "big.png"), "wb") as f: f.write(b"\0" * 3800000)
 picks = []
 answers["input/pick"] = lambda p: picks.append([r[0] for r in p["items"]]) or 2
 view_event("attach", "click")
-check(wait_view(lambda r: find(r, "unattach:0") is not None), "📎: a picture picked, its chip in the toolbar")
+check(wait_view(lambda r: find(r, "unattach:0") is not None), "📎: a picture picked, its chip over the prompt")
+check(find(find(view["root"], "prompt")["header"], "preview:0") is not None and find(find(view["root"], "prompt")["toolbar"], "preview:0") is None,
+      "... in the prompt's header (wrapping: not the toolbar's buttons pushed)")
+check(find(view["root"], "attachments").get("wrap") is True, "... a row that wraps")
 check(picks == [["a.png", "big.png", "b.jpg"]], "... offered the folder's pictures, not node_modules' (%s)" % picks)
-check("b.jpg" in "".join(texts(find(view["root"], "unattach:0"))), "... the chip names it")
+check("b.jpg" in "".join(texts(find(view["root"], "preview:0"))), "... the chip names it")
+check(any(c.get("kind") == "image" and c.get("fit") == "cover" for c in find(view["root"], "preview:0")["children"][0]["children"]), "... its thumbnail")
 view_event("attach", "click")
 check(wait_view(lambda r: find(r, "unattach:0") is not None and find(r, "unattach:1") is None), "picked again: still one")
 answers["input/pick"] = lambda p: 0
 view_event("attach", "click")
 check(wait_view(lambda r: find(r, "unattach:1") is not None), "another: two chips")
+check("64×64" in texts(find(view["root"], "preview:1")),
+      "... the PNG's size (%s)" % texts(find(view["root"], "preview:1")))
+pops = []
+answers["view/popover"] = lambda p: pops.append(p) or True
+view_event("preview:1", "click")
+check(pump(lambda: len(pops) == 1, 10) and pops[0].get("center") is True and pops[0]["root"] == {"kind": "image", "icon": os.path.join(work, "a.png"), "fit": "contain"},
+      "a chip clicked: the picture big, in the chat's middle (%s)" % pops[:1])
+view_event("preview", "closed")
 view_event("unattach:1", "click")
-check(wait_view(lambda r: find(r, "unattach:1") is None and find(r, "unattach:0") is not None), "✕: dropped")
+check(wait_view(lambda r: find(r, "unattach:1") is None and find(r, "unattach:0") is not None), "✕: dropped (the preview's closed before it not taken for the chat's tab closed)")
 view_event("prompt", "submit", "what are these? @a.png")
 check(wait_view(lambda r: any(t == "You said: **what are these? @a.png**" for t in texts(r))), "sent with pictures: answered")
 content = json.load(open(os.path.join(work, "content.json")))
@@ -704,7 +716,7 @@ check(wait_view(lambda r: any(t == "You said: **and @big.png**" for t in texts(r
 content = json.load(open(os.path.join(work, "content.json")))
 check(not any(c["type"] == "image" for c in content), "... without it")
 view_event("prompt", "picture", base64.b64encode(open(icon, "rb").read()).decode())
-check(wait_view(lambda r: find(r, "unattach:0") is not None and "pasted-1.png" in "".join(texts(find(r, "unattach:0")))),
+check(wait_view(lambda r: find(r, "unattach:0") is not None and "pasted-1.png" in "".join(texts(find(r, "preview:0")))),
       "a picture pasted (the IDE's \"picture\" event): attached as pasted-1.png")
 check(find(view["root"], "prompt").get("pictures") is True, "... the prompt takes pictures")
 view_event("prompt", "submit", "what is pasted?")

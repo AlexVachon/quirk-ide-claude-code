@@ -185,6 +185,7 @@ struct Chat {
         kids.append({"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true, "pictures": true,
                      "history": self.prompts != null ? self.prompts : [], "keys": ["shift+tab"],
                      "placeholder": "Ask Claude to edit, explain or fix...   @ for files, / for commands",
+                     "header": self.attachments_row(),
                      "toolbar": {"kind": "row", "key": "toolbar", "padding": 4, "spacing": 4, "children": self._toolbar()}})
         return {"kind": "column", "children": kids}
     }
@@ -268,6 +269,7 @@ struct Chat {
             self._models_open = false
             return
         }
+        if key == "preview" and what == "closed" { return }       // (a picture's preview closed)
         if what == "closed" {
             self.opened = false
             return
@@ -291,6 +293,8 @@ struct Chat {
             self.rewind(key.substring(7, key.length()))
         } elif key == "attach" {
             self.attach_image()
+        } elif key.startswith("preview:") {
+            self.preview(Int(key.substring(8, key.length())))
         } elif key.startswith("unattach:") {
             self.unattach(Int(key.substring(9, key.length())))
         } elif key == "models" and what == "click" {
@@ -374,6 +378,7 @@ struct Chat {
             }
         }
         self.attached = []
+        self._set_attachments()
         if text.trim() == "" and blocks.length() == 0 {         // (only pictures, none of them sent)
             self._set_toolbar()
             return

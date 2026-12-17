@@ -91,6 +91,41 @@ define save_pasted(dir: String, n: Int, data: String) -> String {
     return path
 }
 
+--- A picture's size, "494×620" (a PNG's, GIF's or JPEG's; "" when it can't be told). ---
+define image_dims(path: String) -> String {
+    try {
+        return _dims_of(image_type(path), fs.read_text(path).bytes())
+    } catch (e: Exception) {
+        return ""
+    }
+}
+
+define _dims_of(kind: String, b: Bytes) -> String {
+    if kind == "image/png" and b.length() >= 24 { return _dims(_be(b, 16, 4), _be(b, 20, 4)) }
+    if kind == "image/gif" and b.length() >= 10 { return _dims(Int(b[6]) + Int(b[7]) * 256, Int(b[8]) + Int(b[9]) * 256) }
+    if kind == "image/jpeg" {
+        // (its segments, to the frame's: FFC0-FFCF but C4, C8, CC — height, then width)
+        i := 2
+        while i + 9 < b.length() {
+            if Int(b[i]) != 255 { return "" }
+            m := Int(b[i + 1])
+            if m >= 192 and m <= 207 and m != 196 and m != 200 and m != 204 { return _dims(_be(b, i + 7, 2), _be(b, i + 5, 2)) }
+            i = i + 2 + _be(b, i + 2, 2)
+        }
+    }
+    return ""
+}
+
+define _be(b: Bytes, at: Int, n: Int) -> Int {
+    v := 0
+    for k: Int in 0..n { v = v * 256 + Int(b[at + k]) }
+    return v
+}
+
+define _dims(w: Int, h: Int) -> String {
+    return w > 0 and h > 0 ? String(w) + "×" + String(h) : ""
+}
+
 extend Chat {
     --- A picture pasted into the prompt: attached (saved first). ---
     define paste_picture(self, data: String) -> void {
@@ -125,25 +160,47 @@ extend Chat {
     --- `path` attached to the next message (once). ---
     define attach(self, path: String) -> void {
         if self.attached.count(path) == 0 { self.attached.append(path) }
-        self._set_toolbar()
+        self._set_attachments()
     }
 
     --- The `i`th attachment dropped (its chip's ×). ---
     define unattach(self, i: Int) -> void {
         if i >= 0 and i < self.attached.length() { self.attached.remove_at(i) }
-        self._set_toolbar()
+        self._set_attachments()
     }
 
-    --- The prompt toolbar's chips for the attachments: each "▪ name ×", clicked: dropped. ---
+    --- The prompt's header: the attachments' chips, over its text (wrapping: as many as you like, the toolbar where it is). ---
+    define attachments_row(self) -> Map {
+        return {"kind": "row", "key": "attachments", "wrap": true, "padding": 2, "spacing": 6, "children": self.attachment_chips()}
+    }
+
+    define _set_attachments(self) -> void {
+        if self.opened { self.ext.view_patch(_VIEW, "attachments", children=self.attachment_chips()) }
+    }
+
+    --- The attachments' chips: each its thumbnail, name and size, ×; clicked: previewed. ---
     define attachment_chips(self) -> List {
         out := []
         i := 0
         for p in self.attached {
-            out.append({"kind": "button", "key": "unattach:" + String(i), "style": "ghost", "tooltip": String(p) + " (click: don't send it)",
-                        "spans": [{"text": "▪ ", "color": "accent"}, {"text": fs.basename(String(p)), "color": "text"}, {"text": "  ×", "color": "muted"}]})
+            path := String(p)
+            row := [{"kind": "image", "icon": path, "size": 18, "fit": "cover"},
+                    {"kind": "text", "text": fs.basename(path), "weight": "semibold"}]
+            dims := image_dims(path)
+            if dims != "" { row.append({"kind": "text", "text": dims, "color": "muted"}) }
+            row.append({"kind": "button", "key": "unattach:" + String(i), "style": "ghost", "text": "×", "tooltip": "Don't send it"})
+            out.append({"kind": "box", "key": "preview:" + String(i), "click": true, "padding": 2, "radius": 6, "background": "input", "border": "border",
+                        "tooltip": path, "children": [{"kind": "row", "spacing": 6, "padding": 2, "children": row}]})
             i = i + 1
         }
         return out
+    }
+
+    --- The `i`th attachment shown big, in the middle of the chat (Escape, ×, a click outside: closed). ---
+    define preview(self, i: Int) -> void {
+        if i < 0 or i >= self.attached.length() { return }
+        self.ext.request_later("view/popover", {"view": _VIEW, "id": "preview", "key": "prompt", "center": true,
+                                                "root": {"kind": "image", "icon": String(self.attached[i]), "fit": "contain"}}, fn(result, error) {})
     }
 
     ---

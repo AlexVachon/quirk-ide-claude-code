@@ -103,7 +103,6 @@ extend Chat {
                          "spans": [{"text": self.share ? "◉ " : "○ ", "color": self.share ? "accent" : "muted"},
                                    {"text": label, "color": self.share ? "text" : "muted"}]})
         }
-        kids.append_all(self.attachment_chips())
         kids.append({"kind": "spacer", "size": 0, "expand": true})
         kids.append({"kind": "button", "key": "attach", "style": "ghost", "icon": self._icon("attach"), "tooltip": "Attach a picture"})
         kids.append({"kind": "button", "key": "at", "style": "ghost", "text": "@", "tooltip": "Mention a file"})

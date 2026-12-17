@@ -82,7 +82,10 @@ your PATH.
 - **Pictures**: the paperclip in the prompt's toolbar attaches one of the
   folder's pictures (PNG, JPEG, GIF, WebP), and so does an `@` of one
   (`@docs/screenshot.png`), and so does pasting one (Ctrl+V of a
-  screenshot). Claude sees the picture itself.
+  screenshot). Each attached picture is a chip over the prompt's text —
+  its thumbnail, name and size, × to drop it — on as many lines as it
+  takes; click one to see it big over the chat. Claude sees the picture
+  itself.
 - **The model**: the chip in the prompt's toolbar ("Opus 5.5 Medium")
   opens a panel over the prompt: the models (✓ the one in use), the
   effort as a slider, and Ultracode as a switch.
