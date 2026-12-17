@@ -27,6 +27,10 @@ for line in sys.stdin:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Interrupted"})
         continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "set_permission_mode":
+        if m["request"]["mode"] == "auto" and os.path.exists(os.path.join(os.getcwd(), "no_auto")):
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": m["request_id"],
+                                                          "error": "Auto mode is not available"}})
+            continue
         json.dump(m["request"], open(os.path.join(os.getcwd(), "mode.tmp"), "w"))
         os.replace(os.path.join(os.getcwd(), "mode.tmp"), os.path.join(os.getcwd(), "mode.json"))
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
@@ -35,7 +39,8 @@ for line in sys.stdin:
         continue
     if not started:
         started = True
-        out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model"})
+        mode = sys.argv[sys.argv.index("--permission-mode") + 1] if "--permission-mode" in sys.argv else "default"
+        out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "permissionMode": mode})
     n += 1
     text = m["message"]["content"][-1]["text"]
     json.dump(m["message"]["content"], open(os.path.join(os.getcwd(), "content.json"), "w"))

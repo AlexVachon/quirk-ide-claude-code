@@ -1,7 +1,7 @@
 // The chat's permission mode and its permission cards, as VS Code's: the
 // mode under the prompt (Ask before edits / Edit automatically / Plan
-// mode — a click or Shift+Tab: the next one; Claude Code told with
-// set_permission_mode) and, before a tool runs, a card with Claude Code's
+// mode / Auto mode — a click or Shift+Tab: the next one; Claude Code told
+// with set_permission_mode, back to the one before if it refuses) and, before a tool runs, a card with Claude Code's
 // own choices: Yes; Yes and don't ask again (its suggestions: all edits
 // this session, this command in this folder...); No. Typing in the prompt
 // while a card waits says no, and tells Claude what to do instead.
@@ -14,7 +14,17 @@ from .chat_tools use { edit_diff }
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"
 
-MODES := [["default", "Ask before edits"], ["acceptEdits", "Edit automatically"], ["plan", "Plan mode"]]
+// (auto: Claude Code's classifier decides each tool call — the safe ones run,
+// the risky ones still ask.)
+MODES := [["default", "Ask before edits"], ["acceptEdits", "Edit automatically"], ["plan", "Plan mode"], ["auto", "Auto mode"]]
+
+--- `mode` if it's one of MODES (a setting's value, any case), else "default". ---
+define known_mode(mode: String) -> String {
+    for m in MODES {
+        if String(m[0]).lower() == mode.trim().lower() { return String(m[0]) }
+    }
+    return "default"
+}
 
 --- What the mode's button says. ---
 define mode_label(mode: String) -> String {
@@ -67,7 +77,7 @@ define suggestion_label(s: Map) -> String {
 extend Chat {
     --- The mode's button, under the prompt. ---
     define mode_button(self) -> Map {
-        ink := self.mode == "plan" ? "accent" : (self.mode == "acceptEdits" ? "success" : "muted")
+        ink := self.mode == "plan" ? "accent" : (self.mode == "acceptEdits" ? "success" : (self.mode == "auto" ? "warning" : "muted"))
         return {"kind": "button", "key": "mode", "style": "ghost", "tooltip": "Permission mode (Shift+Tab: the next one)",
                 "spans": [{"text": "● ", "color": ink}, {"text": mode_label(self.mode)}]}
     }
@@ -79,10 +89,29 @@ extend Chat {
 
     --- The mode now `mode`: Claude Code told (`tell`, if it's running; else it starts in it). ---
     define set_mode(self, mode: String, tell: Bool = true) -> void {
+        before := self.mode
         self.mode = mode
         if tell and self.proc != null {
-            self._write({"type": "control_request", "request_id": self._key("mode"), "request": {"subtype": "set_permission_mode", "mode": mode}})
+            id := self._key("mode")
+            self._mode_asks[id] = before
+            self._write({"type": "control_request", "request_id": id, "request": {"subtype": "set_permission_mode", "mode": mode}})
         }
+        self._set_toolbar()
+    }
+
+    ---
+    Claude Code answered a set_permission_mode (`id`): refused (`error`,
+    e.g. auto mode turned off for the account), the mode it was in before
+    is back and the reason shown.
+    ---
+    define mode_answered(self, id: String, error: String) -> void {
+        if not self._mode_asks.has(id) { return }
+        before := String(self._mode_asks[id])
+        self._mode_asks.remove(id)
+        if error == "" { return }
+        self.mode = before
+        self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
+                  "text": "Claude Code didn't switch modes: " + error})
         self._set_toolbar()
     }
 

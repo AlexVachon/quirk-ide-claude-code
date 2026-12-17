@@ -17,6 +17,7 @@ from src.ws use { WsServer }
 from src.mcp use { tools, diagnostics_for, selection_params, text_result, file_url }
 from src.chat use { Chat, VIEW }
 from src.chat_env use { chat_env }
+from src.chat_modes use { known_mode }
 
 struct Claude {
     ext: extension.Extension
@@ -263,7 +264,13 @@ struct Claude {
             self.ext.terminal("Claude Code", command, env=env)
             return
         }
-        if self.chat == null { self.chat = Chat(self.ext, command, env) }
+        if self.chat == null {
+            self.chat = Chat(self.ext, command, env)
+            // (initialPermissionMode: the mode a new chat starts in — "auto": no card for what's safe)
+            if self.ext.settings.has("initialPermissionMode") {
+                self.chat.mode = known_mode(String(self.ext.settings["initialPermissionMode"]))
+            }
+        }
         self.chat.command = command
         self.chat.env = env
         self.chat.open()

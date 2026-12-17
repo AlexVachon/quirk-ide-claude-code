@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- **Auto mode** in the permission modes (Shift+Tab, after Plan mode):
+  Claude Code decides which tool calls are safe to run without asking,
+  and still asks for the risky ones.
+- The `initialPermissionMode` setting: the mode a new chat starts in
+  (`"default"`, `"acceptEdits"`, `"plan"` or `"auto"`).
+- A mode Claude Code refuses (Auto mode turned off for the account) goes
+  back to the one before, and the chat says why.
+
 ## 0.4.0
 
 - Its own repo, installed from the Quirk IDE extensions library. Its

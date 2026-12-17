@@ -49,7 +49,8 @@ struct Chat {
     _thoughts: Map           // a thinking row's key -> its text
     _think_open: Map         // the thinking rows opened
     _think_done: Map         // ... and those done (not "Thinking…")
-    mode: String             // the permission mode: default, acceptEdits, plan (chat_modes.qk)
+    mode: String             // the permission mode: default, acceptEdits, plan, auto (chat_modes.qk)
+    _mode_asks: Map          // a set_permission_mode's request id -> the mode before it (an error: back to it)
     title: String            // the conversation's ("": none yet)
     model: String            // its model's id (from its init)
     ctx_used: Int            // the tokens in its context (the last message's usage)
@@ -93,6 +94,7 @@ struct Chat {
         self._think_open = {}
         self._think_done = {}
         self.mode = "default"
+        self._mode_asks = {}
         self.title = ""
         self.model = ""
         self.ctx_used = 0

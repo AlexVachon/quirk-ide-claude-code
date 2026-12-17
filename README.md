@@ -23,8 +23,13 @@ your PATH.
   is a checklist. Claude's thinking is a **Thinking** row; click it to
   read it.
 - **The permission mode**, under the prompt: **Ask before edits**, **Edit
-  automatically** or **Plan mode**. Click it or press **Shift+Tab** for the
-  next one. Claude Code switches at once, even in the middle of a turn.
+  automatically**, **Plan mode** or **Auto mode**. Click it or press
+  **Shift+Tab** for the next one. Claude Code switches at once, even in
+  the middle of a turn. In Auto mode, Claude Code itself decides which
+  tool calls are safe to run without asking; only the risky ones still
+  get a card. If Claude Code refuses a mode (Auto mode turned off for
+  your account, say), the chat says why and stays in the one before. The
+  `initialPermissionMode` setting picks the mode a new chat starts in.
 - Before it runs a command or edits a file (in Ask before edits), it asks
   with a card: **Yes**; Claude Code's own "don't ask again" choices (all
   edits this session, `npm test` commands in this folder...); **No**. An
@@ -127,6 +132,7 @@ folder, that's inside the distro, next to the `claude` you use there.
 | setting | |
 |---|---|
 | `extensions.claude-code.command` | the command to run in place of `claude`, e.g. `"claude --model opus"` |
+| `extensions.claude-code.initialPermissionMode` | the mode a new chat starts in: `"default"` (Ask before edits), `"acceptEdits"`, `"plan"` or `"auto"` |
 | `extensions.claude-code.useTerminal` | `true`: Open runs Claude Code's own terminal UI in a tab, not the chat |
 
 ## Testing
@@ -150,11 +156,13 @@ The test plays both sides, the IDE and the CLI. It checks:
 - the @-mention;
 - the chat, against a fake `claude` (`tests/fake_claude.py`): a message
   streamed back, a permission card allowed (the file edited, +2 -1 in the
-  header) and denied, the mode (Shift+Tab, its button), a command's card
+  header) and denied, the mode (Shift+Tab, its button; Auto mode, and
+  refused), a command's card
   with its "don't ask again", a row opened, a question answered, a plan
   (its thinking and todos) kept planning with typed feedback and then
   approved, a past conversation resumed (`--resume`), a new chat;
 - **Open** with `useTerminal`;
+- a chat started in `initialPermissionMode` `"auto"`;
 - a second client replacing the first;
 - that the lock file is removed on exit.
 

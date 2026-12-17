@@ -4,7 +4,7 @@
 # reads the Problems, and runs in the folder's chosen environment.
 name = "claude-code"                 # its id (settings: "extensions.claude-code.*")
 display_name = "Claude Code"
-version = "0.4.0"
+version = "0.5.0"
 description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
 publisher = "AlexVachon"
 repository = "github.com/AlexVachon/quirk-ide-claude-code"
@@ -31,6 +31,12 @@ key = "command"
 type = "string"
 default = ""
 description = "The command to run in place of `claude`, e.g. \"claude --model opus\""
+
+[[settings]]
+key = "initialPermissionMode"
+type = "string"
+default = "default"
+description = "The permission mode a new chat starts in: \"default\" (Ask before edits), \"acceptEdits\" (Edit automatically), \"plan\" (Plan mode) or \"auto\" (Auto mode: Claude Code decides which tool calls are safe to run, and asks only for the rest). Shift+Tab changes it in the chat"
 
 [[settings]]
 key = "useTerminal"

@@ -341,8 +341,21 @@ check(wait_view(lambda r: any(t == "● Edit automatically" for t in texts(r))),
 check(wait_until(lambda: os.path.exists(os.path.join(work, "mode.json"))) and json.load(open(os.path.join(work, "mode.json")))["mode"] == "acceptEdits",
       "Claude Code told: set_permission_mode acceptEdits")
 view_event("mode", "click")
+check(wait_view(lambda r: any(t == "● Plan mode" for t in texts(r))), "the mode's button: Plan mode")
+view_event("mode", "click")
+check(wait_view(lambda r: any(t == "● Auto mode" for t in texts(r))), "the mode's button: Auto mode")
+check(wait_until(lambda: json.load(open(os.path.join(work, "mode.json")))["mode"] == "auto"), "Claude Code told: set_permission_mode auto")
 view_event("mode", "click")
 check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "the mode's button: round to Ask before edits")
+# Auto mode refused (turned off for the account): the mode before it is back, the reason shown.
+open(os.path.join(work, "no_auto"), "w").write("")
+for _ in range(3): view_event("mode", "click")
+check(wait_view(lambda r: any(t == "Claude Code didn't switch modes: Auto mode is not available" for t in texts(r))), "auto refused: the reason shown")
+check(any(t == "● Plan mode" for t in texts(view["root"])), "auto refused: back to Plan mode")
+os.remove(os.path.join(work, "no_auto"))
+view_event("mode", "click")
+view_event("mode", "click")
+check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "then round to Ask before edits")
 
 # A command: the card has Claude Code's suggestion; "don't ask again" sends it back.
 view_event("prompt", "submit", "bash: run it")
@@ -395,8 +408,8 @@ check(wait_until(lambda: os.path.exists(os.path.join(work, "answer.json"))), "an
 ans = json.load(open(os.path.join(work, "answer.json")))["response"]["response"]
 check(ans["behavior"] == "allow" and ans["updatedPermissions"][0]["mode"] == "acceptEdits", "approved: edits accepted (setMode)")
 check(wait_view(lambda r: any(t == "● Edit automatically" for t in texts(r))), "the mode: Edit automatically")
-view_event("mode", "click")
-view_event("mode", "click")
+for _ in range(3): view_event("mode", "click")
+check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "the mode: back to Ask before edits")
 
 # @-mentions: each file told (a range: its lines); Insert At-Mention into the chat's prompt.
 os.makedirs(os.path.join(work, "sub"), exist_ok=True)
@@ -510,6 +523,22 @@ ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.
 ide_request("command/run", {"id": "claude.open", "args": None})
 term = next((p for (meth, p) in seen if meth == "terminal/open"), None)
 check(term and term["command"] == ["claude"] and "CLAUDE_CODE_SSE_PORT" in term["env"], "useTerminal: claude in a terminal tab with CLAUDE_CODE_SSE_PORT")
+ide_request("shutdown", None)
+ide_send({"jsonrpc": "2.0", "method": "exit"})
+proc.wait(timeout=10)
+
+# The initialPermissionMode setting: a new chat starts in it (any case), and claude with it.
+proc = subprocess.Popen(["quirk", "run", "main.qk"], cwd=here, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+ide_buf = b""; seen[:] = []; answers_got[:] = []
+ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0",
+                           "settings": {"command": "python3 " + fake, "initialPermissionMode": "Auto"}})
+work = tempfile.mkdtemp(prefix="claude-chat-")
+ide_send({"jsonrpc": "2.0", "method": "folder/changed", "params": {"folder": work}})
+view["root"] = None
+ide_request("command/run", {"id": "claude.open", "args": None})
+check(wait_view(lambda r: any(t == "● Auto mode" for t in texts(r))), "initialPermissionMode auto: the chat starts in Auto mode")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "argv.json")))
+      and json.load(open(os.path.join(work, "argv.json")))[-2:] == ["--permission-mode", "auto"], "... and claude with --permission-mode auto")
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 proc.wait(timeout=10)
