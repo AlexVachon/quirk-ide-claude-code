@@ -649,12 +649,27 @@ check(pics[1]["source"]["data"] == base64.b64encode(open(icon, "rb").read()).dec
 check(content[-1] == {"type": "text", "text": "what are these? @a.png"} and not any("a.png" in c.get("text", "") for c in content[:-1]),
       "... the text last, no note for the picture")
 check(find(view["root"], "unattach:0") is None, "... the chips gone")
-check(any(t == "![b.jpg](" + os.path.join(work, "sub", "b.jpg") + ")" for t in texts(view["root"])), "... shown small in the message")
+def has_thumb(n, base, name):
+    if not isinstance(n, dict): return False
+    if n.get("kind") == "markdown" and n.get("base") == base and n.get("text") == "![%s](%s)" % (name, name): return True
+    return any(has_thumb(c, base, name) for c in n.get("children", []) + ([n["child"]] if "child" in n else []))
+check(has_thumb(view["root"], os.path.join(work, "sub"), "b.jpg"), "... shown small in the message (its folder the base: the IDE's path from WSL)")
 view_event("prompt", "submit", "and @big.png")
 check(pump(lambda: any(m == "ide/message" and "too big" in p["text"] for m, p in seen), 10), "too big: said so")
 check(wait_view(lambda r: any(t == "You said: **and @big.png**" for t in texts(r))), "... the text sent all the same")
 content = json.load(open(os.path.join(work, "content.json")))
 check(not any(c["type"] == "image" for c in content), "... without it")
+view_event("prompt", "picture", base64.b64encode(open(icon, "rb").read()).decode())
+check(wait_view(lambda r: find(r, "unattach:0") is not None and "pasted-1.png" in "".join(texts(find(r, "unattach:0")))),
+      "a picture pasted (the IDE's \"picture\" event): attached as pasted-1.png")
+check(find(view["root"], "prompt").get("pictures") is True, "... the prompt takes pictures")
+view_event("prompt", "submit", "what is pasted?")
+check(wait_view(lambda r: any(t == "You said: **what is pasted?**" for t in texts(r))), "... sent")
+content = json.load(open(os.path.join(work, "content.json")))
+pics = [c for c in content if c["type"] == "image"]
+check(len(pics) == 1 and pics[0]["source"]["data"] == base64.b64encode(open(icon, "rb").read()).decode(), "... as the image pasted")
+view_event("prompt", "picture", base64.b64encode(b"not a png").decode())
+check(pump(lambda: any(m == "ide/message" and "can't be read" in p["text"] for m, p in seen), 10), "not a PNG: said so, not attached")
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 proc.wait(timeout=10)

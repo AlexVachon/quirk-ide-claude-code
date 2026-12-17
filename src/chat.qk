@@ -70,7 +70,9 @@ struct Chat {
     _err: String             // its stderr (shown when it exits on its own)
     place: Map               // where the user is: {path, start, end, text} — the file and selection last seen (null: none)
     share: Bool              // whether messages tell Claude about `place` (its chip clicked: not)
-    attached: List           // the pictures the next message sends (the paperclip; chat_images.qk)
+    attached: List           // the pictures the next message sends (the paperclip, pasted; chat_images.qk)
+    _paste_dir: String       // where pasted pictures are kept ("": none yet)
+    _pasted: Int             // how many were pasted (their names)
     commands: List           // its slash commands: [name, description] each (from its initialize answer)
     _env_pending: Bool       // another environment chosen during a turn: started again after it (chat_env.qk)
     history_shown: Bool      // the past conversations listed instead of the transcript (chat_history.qk)
@@ -121,6 +123,8 @@ struct Chat {
         self.place = null
         self.share = true
         self.attached = []
+        self._paste_dir = ""
+        self._pasted = 0
         self.commands = []
         self._env_pending = false
         self.history_shown = false
@@ -163,7 +167,7 @@ struct Chat {
             kids.append({"kind": "scroll", "key": "messages", "follow": true, "spacing": 12, "children": self._shown()})
         }
         kids.append({"kind": "row", "key": "statusbar", "padding": 4, "spacing": 8, "children": self.status_kids()})
-        kids.append({"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true,
+        kids.append({"kind": "input", "key": "prompt", "lines": 3, "padding": 10, "completions": self.commands, "mentions": true, "pictures": true,
                      "history": self.prompts != null ? self.prompts : [], "keys": ["shift+tab"],
                      "placeholder": "Ask Claude to edit, explain or fix...   @ for files, / for commands",
                      "toolbar": {"kind": "row", "key": "toolbar", "padding": 4, "spacing": 4, "children": self._toolbar()}})
@@ -263,6 +267,8 @@ struct Chat {
                 self.ext.view_patch(VIEW, "prompt", props={"text": ""})
                 self.send(text)
             }
+        } elif key == "prompt" and what == "picture" {
+            self.paste_picture(_s(e, "value"))
         } elif key == "attach" {
             self.attach_image()
         } elif key.startswith("unattach:") {

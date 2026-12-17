@@ -109,7 +109,7 @@ for line in sys.stdin:
             out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": [{"type": "text", "text": "There are two files."}]}]}})
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue
-    if text.startswith("no edit") or text.startswith("Fix this") or text.startswith("what are") or text.startswith("and @"):
+    if text.startswith("no edit") or text.startswith("Fix this") or text.startswith("what are") or text.startswith("what is") or text.startswith("and @"):
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue
     if text.split(":")[0] in ("bash", "ask", "plan"):

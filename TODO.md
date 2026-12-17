@@ -6,10 +6,6 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **A picture pasted** into the prompt (Ctrl+V of a screenshot):
-      attached as the paperclip's are — needs images in the clipboard
-      `[lib: window]`, and the view's input telling the extension
-      `[ide]`
 - [ ] **Rewind**: go back to an earlier message — the conversation forked
       there and the files its edits changed since put back (a snapshot of
       each file before Claude's first edit of it in each turn)
@@ -18,6 +14,9 @@ Quirk IDE or a library rather than here.
 
 ## Done
 
+- [x] A picture pasted (Ctrl+V): window 1.19.0's `clipboard_image()`,
+      the IDE's input `pictures: true` sending a "picture" event
+      (base64 PNG); thumbnails shown from WSL too (0.10.0)
 - [x] Pictures in the prompt: the paperclip (a pick of the folder's
       pictures, chips until sent) and an `@` of one, sent as image
       blocks, shown small in the message (0.9.0)

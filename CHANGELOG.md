@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+
+- **A picture pasted** into the prompt (Ctrl+V of a screenshot, or of
+  an image copied in a browser) is attached as the paperclip's are: a
+  chip until it's sent ("pasted-1.png"...). Needs Quirk IDE on Quirk
+  7.138.0 (it reads the clipboard's picture).
+- The pictures in a message show in the Windows IDE when the folder is
+  in WSL (their folder is sent as the markdown's `base`, which the IDE
+  translates).
+
 ## 0.9.0
 
 - **Pictures in the prompt**: the paperclip in the prompt's toolbar

@@ -2,7 +2,8 @@
 // GIF, WebP) — a chip for each in the prompt's toolbar, × to drop it — and
 // an `@` of one is a picture too; sent as image blocks before the text
 // (base64, 3.75 MB at most: the API's 5 MB once encoded), and shown small
-// in the message.
+// in the message. A picture pasted (Ctrl+V of a screenshot: the IDE sends
+// it) is attached as one picked is, kept in a folder of its own.
 use fs
 use encoding.base64
 from .chat use { Chat }
@@ -77,7 +78,33 @@ define folder_images(folder: String, limit: Int = _MAX_FOUND) -> List {
     return out
 }
 
+---
+A pasted picture (`data`: its PNG in base64, as the IDE sends it) saved
+in `dir` as "pasted-<n>.png"; its path, "" if it isn't a PNG.
+---
+define save_pasted(dir: String, n: Int, data: String) -> String {
+    png := base64.decode(data)
+    if png.length() < 8 or png.substring(1, 4) != "PNG" { return "" }
+    fs.mkdir(dir, parents=true)
+    path := fs.join(dir, "pasted-" + String(n) + ".png")
+    fs.write_text(path, png)
+    return path
+}
+
 extend Chat {
+    --- A picture pasted into the prompt: attached (saved first). ---
+    define paste_picture(self, data: String) -> void {
+        if self._paste_dir == "" { self._paste_dir = fs.temp_dir(prefix="claude-pasted-") }
+        self._pasted = self._pasted + 1
+        path := save_pasted(self._paste_dir, self._pasted, data)
+        if path == "" {
+            self.ext.message("The pasted picture can't be read")
+            return
+        }
+        if fs.size(path) > MAX_IMAGE_BYTES { self.ext.message("The pasted picture is too big to send (3.75 MB at most)") }
+        self.attach(path)
+    }
+
     --- The paperclip: a pick of the folder's pictures; the one picked attached to the next message. ---
     define attach_image(self) -> void {
         found := folder_images(self.ext.folder)
@@ -142,7 +169,7 @@ extend Chat {
         kids := []
         for p in paths {
             kids.append({"kind": "box", "width": 120, "radius": 4, "tooltip": String(p),
-                         "child": {"kind": "markdown", "text": "![" + fs.basename(String(p)) + "](" + String(p) + ")"}})
+                         "child": {"kind": "markdown", "base": fs.dirname(String(p)), "text": "![" + fs.basename(String(p)) + "](" + fs.basename(String(p)) + ")"}})
         }
         return {"kind": "row", "spacing": 6, "children": kids}
     }
