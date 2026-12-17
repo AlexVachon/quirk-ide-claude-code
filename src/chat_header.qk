@@ -95,6 +95,7 @@ extend Chat {
     ---
     define _toolbar(self) -> List {
         kids := [self.mode_button()]
+        kids.append_all(self.model_chip())
         label := context_label(self.place)
         if label != "" {
             kids.append({"kind": "button", "key": "context", "style": "ghost",
@@ -134,7 +135,7 @@ extend Chat {
             left = [{"text": self._status, "color": "muted"}]
         }
         out := [{"kind": "text", "key": "status", "spans": left.length() > 0 ? left : [{"text": ""}], "expand": true}]
-        out.append_all(self.model_buttons())             // (the model and its effort: picks, chat_model.qk)
+        // (the model and its effort: a chip in the prompt's toolbar now — chat_model.qk)
         ctx := context_text(self.ctx_used, self.ctx_window)
         out.append({"kind": "text", "key": "model", "text": ctx, "color": "muted"})
         return out

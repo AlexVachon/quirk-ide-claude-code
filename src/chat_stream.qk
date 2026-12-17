@@ -122,6 +122,7 @@ extend Chat {
             if rid == "settings" and r.has("response") and type(r["response"]) == "Map" { self.saw_settings(r["response"]) }
             if rid.startswith("setmodel") { self.model_answered(r) }
             if rid.startswith("rw") { self.rewind_answered(rid, r) }
+            if rid.startswith("ultra") { self.ultracode_answered(r) }
             if rid.startswith("effort") { self.effort_answered(rid, r) }
             if _s(r, "request_id").startswith("mode") {
                 self.mode_answered(_s(r, "request_id"), _s(r, "subtype") == "error" ? (_s(r, "error") != "" ? _s(r, "error") : "refused") : "")

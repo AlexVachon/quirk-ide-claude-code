@@ -83,6 +83,9 @@ your PATH.
   folder's pictures (PNG, JPEG, GIF, WebP), and so does an `@` of one
   (`@docs/screenshot.png`), and so does pasting one (Ctrl+V of a
   screenshot). Claude sees the picture itself.
+- **The model**: the chip in the prompt's toolbar ("Opus 5.5 Medium")
+  opens a panel over the prompt: the models (✓ the one in use), the
+  effort as a slider, and Ultracode as a switch.
 - **Rewind**: the button on a message you sent goes back to before it.
   Pick the code (the files Claude edited since, put back), the
   conversation (that message and the rest gone, its text back in the

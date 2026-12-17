@@ -363,42 +363,73 @@ view_event("mode", "click")
 view_event("mode", "click")
 check(wait_view(lambda r: any(t == "● Ask before edits" for t in texts(r))), "then round to Ask before edits")
 
-# The model and its effort: buttons on the line over the prompt, each a menu under it; switched at once.
-check(wait_view(lambda r: find(r, "pick_model") is not None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Opus 5.5 ▾"),
-      "the model's button: Opus 5.5 (get_settings)")
-check("".join(s["text"] for s in find(view["root"], "pick_effort")["spans"]) == "Medium effort ▾", "the effort's button: Medium effort")
+# The model and its effort: one chip in the prompt's toolbar; clicked, VS Code's popover over the prompt — the models
+# (what each is for, ✓ the one in force), the effort as a slider, Ultracode as a switch; each switched at once.
+def chip(r):
+    n = find(r, "models")
+    return "".join(s["text"] for s in n["spans"]) if n else None
+def popped(r, key):
+    return find(r, key)
+check(wait_view(lambda r: chip(r) == "Opus 5.5 Medium"), "the model's chip in the prompt's toolbar: Opus 5.5 Medium (get_settings)")
+pops = []
+answers["view/popover"] = lambda p: pops.append(p) or True
+answers["view/popover_close"] = lambda p: pops.append("closed") or True
+view_event("models", "click")
+check(pump(lambda: len(pops) > 0, 10), "the chip clicked: a popover")
+pop = pops[-1]
+check(pop["view"] == "claude.chat" and pop["key"] == "prompt" and pop["id"] == "models_popover", "... over the prompt")
+t = texts(pop["root"])
+check(t[0] == "Select a model" and "Sonnet 5.5" in t and "Most efficient" in t, "... \"Select a model\", the models and what each is for")
+check(texts(find(pop["root"], "model:opus"))[-1] == "✓" and texts(find(pop["root"], "model:sonnet"))[-1] == "", "... ✓ the one in force")
+sl = find(pop["root"], "effort_level")
+check(sl and sl["kind"] == "slider" and sl["steps"] == 3 and sl["value"] == 1, "... the effort a slider of the model's levels, at Medium")
+check(any(x == "Effort (Medium)" for x in texts(pop["root"])), "... \"Effort (Medium)\"")
+tg = find(pop["root"], "ultracode")
+check(tg and tg["kind"] == "toggle" and tg["value"] is False, "... Ultracode a switch, off")
+# The slider moved to High: apply_flag_settings, the chip and the popover say so.
+del pops[:]
+view_event("effort_level", "change", "2")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "flag_settings.json"))
+      and json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"effortLevel": "high"}), "the slider moved: apply_flag_settings high")
+check(wait_view(lambda r: chip(r) == "Opus 5.5 High"), "... the chip: Opus 5.5 High")
+check(pump(lambda: any(isinstance(p, dict) and any(x == "Effort (High)" for x in texts(p["root"])) for p in pops), 10), "... the popover again: Effort (High)")
+# Ultracode on.
+del pops[:]
+view_event("ultracode", "change", "true")
+check(wait_until(lambda: json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"ultracode": True}), "Ultracode on: apply_flag_settings ultracode")
+check(pump(lambda: any(isinstance(p, dict) and find(p["root"], "ultracode")["value"] is True for p in pops), 10), "... the switch on")
+view_event("ultracode", "change", "false")
+check(wait_until(lambda: json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"ultracode": False}), "... and off again")
+# A model picked: set_model, the popover closed, the chip says it.
+del pops[:]
+view_event("model:sonnet", "click")
+check(wait_until(lambda: os.path.exists(os.path.join(work, "set_model.json")) and json.load(open(os.path.join(work, "set_model.json")))["model"] == "sonnet"),
+      "a model picked in the popover: set_model sonnet")
+check(pump(lambda: "closed" in pops, 10), "... the popover closed")
+check(wait_view(lambda r: chip(r) == "Sonnet 5.5 High"), "... the chip: Sonnet 5.5 High")
+view_event("models_popover", "closed")
+# A model without effort: the chip has none, nor the popover a slider.
+view_event("model:claude-haiku-4-5-20251001", "click")
+check(wait_view(lambda r: chip(r) == "Haiku 4.5"), "Haiku 4.5: no effort on the chip")
+del pops[:]
+view_event("models", "click")
+def last_pop():
+    got = [p for p in pops if isinstance(p, dict)]
+    return got[-1] if got else None
+check(pump(lambda: last_pop() is not None, 10) and find(last_pop()["root"], "effort_level") is None, "... nor a slider in the popover")
+view_event("model:sonnet", "click")
+check(wait_view(lambda r: chip(r) == "Sonnet 5.5 High" or chip(r) == "Sonnet 5.5 Medium"), "back to Sonnet 5.5")
+# An IDE without popovers: the menu of models under the chip.
+answers["view/popover"] = lambda p: NO_METHOD
 picks = []
-answers["input/menu"] = lambda p: (picks.append(p), [i["text"] for i in p["items"]].index("Sonnet 5.5"))[1]
-view_event("pick_model", "click")
-check(wait_until(lambda: os.path.exists(os.path.join(work, "set_model.json"))) and json.load(open(os.path.join(work, "set_model.json")))["model"] == "sonnet",
-      "a model picked: set_model sonnet")
-check(picks and picks[0]["view"] == "claude.chat" and picks[0]["key"] == "pick_model"
-      and [(i["text"], i["checked"]) for i in picks[0]["items"]][:3] == [("Default (recommended)", False), ("Opus 5.5", True), ("Sonnet 5.5", False)]
-      and picks[0]["items"][2]["detail"] == "Most efficient", "the menu under the model's button: the models, the one in use ticked, what each is for")
-check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "the model's button: Sonnet 5.5")
-picks.clear()
-answers["input/menu"] = lambda p: (picks.append(p), 2)[1]
-view_event("pick_effort", "click")
-check(wait_until(lambda: os.path.exists(os.path.join(work, "flag_settings.json")))
-      and json.load(open(os.path.join(work, "flag_settings.json")))["settings"] == {"effortLevel": "high"}, "an effort picked: apply_flag_settings high")
-check(picks and picks[0]["key"] == "pick_effort" and [(i["text"], i["checked"]) for i in picks[0]["items"]]
-      == [("Low effort", False), ("Medium effort", True), ("High effort", False)], "the effort's menu: the model's levels, the one in force ticked")
-check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_effort")["spans"]) == "High effort ▾"), "the effort's button: High effort")
-# A model without effort: no effort button.
-answers["input/menu"] = lambda p: 3
-view_event("pick_model", "click")
-check(wait_view(lambda r: find(r, "pick_effort") is None and "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Haiku 4.5 ▾"),
-      "Haiku 4.5: no effort button")
-# (an IDE without menus: its quick pick, ticked as before)
-answers["input/menu"] = lambda p: NO_METHOD
-answers["input/pick"] = lambda p: (picks.append(p), 2)[1]
-picks.clear()
-view_event("pick_model", "click")
-check(wait_view(lambda r: "".join(s["text"] for s in find(r, "pick_model")["spans"]) == "Sonnet 5.5 ▾"), "no menus in the IDE: its pick instead — back to Sonnet 5.5")
-check(picks and picks[0]["items"][2] == ["   Sonnet 5.5", "Most efficient"] and picks[0]["items"][3][0] == "✓ Haiku 4.5", "... the pick ticked as the menu")
-del answers["input/menu"]
-answers["input/menu"] = lambda p: -1        # (closed: nothing changes)
-view_event("pick_model", "click")
+answers["input/menu"] = lambda p: (picks.append(p), 3)[1]
+view_event("models", "click")
+check(pump(lambda: len(picks) > 0, 10) and wait_view(lambda r: chip(r) == "Haiku 4.5"), "no popovers in the IDE: the menu instead — Haiku 4.5 picked")
+check(picks and picks[0]["key"] == "pick_model" and [(i["text"], i["checked"]) for i in picks[0]["items"]][2] == ("Sonnet 5.5", True), "... ✓ the one in force")
+answers["input/menu"] = lambda p: 2
+view_event("models", "click")
+check(wait_view(lambda r: chip(r) is not None and chip(r).startswith("Sonnet 5.5")), "... back to Sonnet 5.5")
+answers["view/popover"] = lambda p: pops.append(p) or True
 
 # A command: the card has Claude Code's suggestion; "don't ask again" sends it back.
 view_event("prompt", "submit", "bash: run it")

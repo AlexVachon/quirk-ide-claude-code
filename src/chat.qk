@@ -59,6 +59,10 @@ struct Chat {
     title: String            // the conversation's ("": none yet)
     model: String            // its model's id (from its init, get_settings, set_model)
     models: List             // the models it offers (initialize's: value, displayName, description, supportedEffortLevels...)
+    ultracode: Bool          // Ultracode on (get_settings' applied.ultracode; its switch in the models' popover)
+    ultracode_available: Bool
+    _models_open: Bool       // the models' popover open over the prompt (chat_model.qk)
+    _switching: Int          // set_model requests not answered yet (get_settings' model meanwhile: the one before)
     effort: String           // the effort in force ("": not known)
     picked_model: String     // the model picked in the chat ("": its own default) — the next start too
     picked_effort: String    // ... and the effort
@@ -117,6 +121,10 @@ struct Chat {
         self.title = ""
         self.model = ""
         self.models = []
+        self.ultracode = false
+        self.ultracode_available = false
+        self._models_open = false
+        self._switching = 0
         self.effort = ""
         self.picked_model = ""
         self.picked_effort = ""
@@ -256,6 +264,10 @@ struct Chat {
     define event(self, e: Map) -> void {
         key := _s(e, "key")
         what := _s(e, "event")
+        if key == "models_popover" and what == "closed" {          // (the models' popover closed: not the chat)
+            self._models_open = false
+            return
+        }
         if what == "closed" {
             self.opened = false
             return
@@ -281,6 +293,14 @@ struct Chat {
             self.attach_image()
         } elif key.startswith("unattach:") {
             self.unattach(Int(key.substring(9, key.length())))
+        } elif key == "models" and what == "click" {
+            self.open_models()
+        } elif key.startswith("model:") {
+            self.picked_in_models(key.substring(6, key.length()))
+        } elif key == "effort_level" and what == "change" {
+            self.effort_stop(Int(_s(e, "value")))
+        } elif key == "ultracode" and what == "change" {
+            self.set_ultracode(_s(e, "value") == "true")
         } elif key == "pick_model" {
             self.pick_model()
         } elif key == "pick_effort" {
@@ -422,6 +442,10 @@ struct Chat {
     --- Its initialize answer: the slash commands (and their aliases) for the prompt's completion. ---
     define _initialized(self, r: Map) -> void {
         self.saw_models(r)
+        if self.ultracode {                                     // (started again: Ultracode as it was)
+            self._write({"type": "control_request", "request_id": self._key("ultra"),
+                         "request": {"subtype": "apply_flag_settings", "settings": {"ultracode": true}}})
+        }
         if not r.has("commands") or type(r["commands"]) != "List" { return }
         out := []
         for c in r["commands"] {

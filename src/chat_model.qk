@@ -62,26 +62,120 @@ extend Chat {
     define saw_settings(self, r: Map) -> void {
         if not r.has("applied") or type(r["applied"]) != "Map" { return }
         a: Map = r["applied"]
-        if _s(a, "model") != "" { self.model = _s(a, "model") }
-        self.effort = _s(a, "effort")
+        // (a switch still on its way: this answer was asked before it — the model it says is the one before)
+        if _s(a, "model") != "" and self._switching == 0 { self.model = _s(a, "model") }
+        if self._switching == 0 { self.effort = _s(a, "effort") }
+        self.ultracode = a.has("ultracode") and a["ultracode"] == true
+        self.ultracode_available = a.has("ultracodeAvailable") and a["ultracodeAvailable"] == true
         self._set_toolbar()
+        self.refresh_models()
     }
 
-    --- The buttons on the line over the prompt: the model (if known), its effort (if it has one). ---
-    define model_buttons(self) -> List {
-        out := []
-        if self.model == "" and self.picked_model == "" { return out }
+    ---
+    The model's chip in the prompt's toolbar: "Opus 5.5 Medium" (the model,
+    its effort dimmer) — clicked, the popover of models over the prompt.
+    ---
+    define model_chip(self) -> List {
+        if self.model == "" and self.picked_model == "" { return [] }
         name := self.model != "" ? model_label(self.model) : self.picked_model
-        out.append({"kind": "button", "key": "pick_model", "style": "ghost", "tooltip": "Switch model",
-                    "spans": [{"text": name, "color": "muted"}, {"text": " ▾", "color": "muted"}]})
+        spans := [{"text": name, "color": "text"}]
         if self.effort != "" and effort_levels(model_entry(self.models, self.model)).length() > 0 {
-            out.append({"kind": "button", "key": "pick_effort", "style": "ghost", "tooltip": "How hard it thinks",
-                        "spans": [{"text": effort_label(self.effort), "color": "muted"}, {"text": " ▾", "color": "muted"}]})
+            spans.append({"text": " " + effort_label(self.effort).replace(" effort", ""), "color": "muted"})
         }
-        return out
+        return [{"kind": "button", "key": "models", "tooltip": "Model, effort" + (self.ultracode_available ? ", Ultracode" : ""), "spans": spans}]
     }
 
-    --- The model's button: a menu of the models under it (what each is for, ✓ the one in force); the one picked switched to. ---
+    ---
+    VS Code's model picker, over the prompt and as wide as it: "Select a
+    model", each model (what it's for under it, ✓ the one in force), the
+    effort as a slider of the model's levels, Ultracode as a switch.
+    ---
+    define models_root(self) -> Map {
+        kids := [{"kind": "box", "padding": 8, "background": "none", "child": {"kind": "text", "text": "Select a model", "color": "muted"}}]
+        now := model_entry(self.models, self.model)
+        for x in self.models {
+            m: Map = x
+            on := now != null and _s(m, "value") == _s(now, "value")
+            row := {"kind": "row", "spacing": 8, "children": [
+                {"kind": "column", "spacing": 2, "expand": true, "children": [
+                    {"kind": "text", "text": _s(m, "displayName")},
+                    {"kind": "text", "text": _s(m, "description"), "color": "muted"}]},
+                {"kind": "text", "text": on ? "✓" : "", "color": "text"}]}
+            kids.append({"kind": "box", "key": "model:" + _s(m, "value"), "click": true, "padding": 8, "radius": 6,
+                         "background": on ? "border" : "none", "child": row})
+        }
+        levels := effort_levels(now)
+        if levels.length() > 0 {
+            at := levels.count(self.effort) > 0 ? _index(levels, self.effort) : 0
+            kids.append({"kind": "row", "padding": 8, "spacing": 8, "children": [
+                {"kind": "text", "expand": true, "spans": [{"text": "Effort ", "color": "text"},
+                                                          {"text": "(" + effort_label(levels[at]).replace(" effort", "") + ")", "color": "muted"}]},
+                {"kind": "slider", "key": "effort_level", "steps": levels.length(), "value": at, "width": 96,
+                 "tooltip": "How hard it thinks"}]})
+        }
+        if self.ultracode_available {
+            kids.append({"kind": "row", "padding": 8, "spacing": 8, "children": [
+                {"kind": "text", "text": "Ultracode", "expand": true},
+                {"kind": "toggle", "key": "ultracode", "value": self.ultracode,
+                 "tooltip": "Let Claude fan the work out to many agents (a workflow) when it's worth it"}]})
+        }
+        return {"kind": "column", "spacing": 2, "children": kids}
+    }
+
+    --- The model's chip clicked: the popover of models (an IDE without popovers: the menu of models). ---
+    define open_models(self) -> void {
+        if self.models.length() == 0 { return }
+        self._models_open = true
+        self.ext.request_later("view/popover", {"view": _VIEW, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(result, error) {
+            if error != null or result != true {
+                self._models_open = false
+                self.pick_model()
+            }
+        })
+    }
+
+    --- The popover drawn again if it's open (the model, the effort, Ultracode changed). ---
+    define refresh_models(self) -> void {
+        if not self._models_open or not self.opened { return }
+        self.ext.request_later("view/popover", {"view": _VIEW, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(r, e) { })
+    }
+
+    --- A model picked in the popover: switched to, the popover closed. ---
+    define picked_in_models(self, value: String) -> void {
+        self.set_model(value)
+        self._models_open = false
+        self.ext.request_later("view/popover_close", {"view": _VIEW}, fn(r, e) { })
+    }
+
+    --- The popover's effort slider moved to stop `i`. ---
+    define effort_stop(self, i: Int) -> void {
+        levels := effort_levels(model_entry(self.models, self.model))
+        if i < 0 or i >= levels.length() { return }
+        self.set_effort(String(levels[i]))
+        self.refresh_models()
+    }
+
+    --- Ultracode switched on / off (apply_flag_settings; told again when it starts again). ---
+    define set_ultracode(self, on: Bool) -> void {
+        self.ultracode = on
+        if self.proc != null {
+            self._write({"type": "control_request", "request_id": self._key("ultra"),
+                         "request": {"subtype": "apply_flag_settings", "settings": {"ultracode": on}}})
+        }
+        self._set_toolbar()
+        self.refresh_models()
+    }
+
+    --- apply_flag_settings' answer for Ultracode: refused, switched back and said. ---
+    define ultracode_answered(self, r: Map) -> void {
+        if _s(r, "subtype") != "error" { return }
+        self.ultracode = not self.ultracode
+        self.ext.message("Claude Code didn't switch Ultracode: " + (_s(r, "error") != "" ? _s(r, "error") : "refused"))
+        self._set_toolbar()
+        self.refresh_models()
+    }
+
+    --- A menu of the models under the chip (an IDE without popovers); the one picked switched to. ---
     define pick_model(self) -> void {
         if self.models.length() == 0 { return }
         items := []
@@ -109,6 +203,7 @@ extend Chat {
         levels := effort_levels(entry)
         if self.picked_effort != "" and levels.count(self.picked_effort) == 0 { self.picked_effort = "" }
         if self.proc != null {
+            self._switching = self._switching + 1
             self._write({"type": "control_request", "request_id": self._key("setmodel"), "request": {"subtype": "set_model", "model": value}})
         }
         self._set_toolbar()
@@ -116,6 +211,8 @@ extend Chat {
 
     --- set_model's answer: the model it runs as now (refused: said). ---
     define model_answered(self, r: Map) -> void {
+        if self._switching > 0 { self._switching = self._switching - 1 }
+        if self._switching > 0 { return }                       // (another switch after it: its answer says)
         if _s(r, "subtype") == "error" {
             self.add({"kind": "text", "key": self._key("e"), "dot": "error", "color": "error",
                       "text": "Claude Code didn't switch models: " + (_s(r, "error") != "" ? _s(r, "error") : "refused")})
@@ -165,6 +262,7 @@ extend Chat {
             self.effort = level
         }
         self._set_toolbar()
+        self.refresh_models()
     }
 
     --- What claude starts with for them (what was picked: `--model`, `--effort`). ---
@@ -174,4 +272,12 @@ extend Chat {
         if self.picked_effort != "" { args.append_all(["--effort", self.picked_effort]) }
         return args
     }
+}
+
+// Where `x` is in `items` (-1: not there).
+define _index(items: List, x: String) -> Int {
+    for i: Int in 0..items.length() {
+        if String(items[i]) == x { return i }
+    }
+    return -1
 }

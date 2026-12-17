@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+
+- **The model picker, as VS Code's**: one chip in the prompt's toolbar
+  ("Opus 5.5 Medium") opens a panel over the prompt, as wide as it:
+  "Select a model", each model with what it's for and a ✓ on the one in
+  use; the effort as a slider of the model's levels; **Ultracode** as a
+  switch (when Claude Code offers it: Claude may then fan the work out
+  to many agents). The slider and the switch act at once, and the panel
+  stays open; a model picked closes it. On an older IDE the chip opens
+  the menu of models instead.
+- The chip no longer flips back to the previous model for a moment when
+  you switch twice quickly.
+
 ## 0.12.0
 
 - The model, effort and Rewind choices open as a menu under their

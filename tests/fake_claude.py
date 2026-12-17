@@ -31,6 +31,7 @@ def record(name, value):
 started = False
 n = 0
 checkpoints = {}
+ultracode = False
 said = {}
 sent_order = []
 for line in sys.stdin:
@@ -42,7 +43,8 @@ for line in sys.stdin:
         continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "get_settings":
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {
-            "applied": {"model": model, "effort": effort if model != "claude-haiku-4-5-20251001" else None}}}})
+            "applied": {"model": model, "effort": effort if model != "claude-haiku-4-5-20251001" else None,
+                        "ultracode": ultracode, "ultracodeAvailable": True}}}})
         continue
     if m.get("type") == "control_request" and m["request"]["subtype"] == "set_model":
         model = resolved(m["request"]["model"])
@@ -54,6 +56,7 @@ for line in sys.stdin:
             out({"type": "control_response", "response": {"subtype": "error", "request_id": m["request_id"], "error": "max isn't offered"}})
             continue
         effort = m["request"]["settings"].get("effortLevel", effort)
+        ultracode = m["request"]["settings"].get("ultracode", ultracode)
         record("flag_settings", m["request"])
         out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"]}})
         continue
