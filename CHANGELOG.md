@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- **Fix with Claude**, in an error's quick fixes (the lightbulb, Ctrl+.)
+  and on a problem's right-click in Problems: the chat opens (even with
+  `useTerminal`) and asks Claude to fix it, with the file and the lines
+  around it @-mentioned. While Claude is working on something else it
+  goes into the prompt instead. Needs a Quirk IDE whose extensions can
+  add to those menus (`menu = ["editor/quickfix", "problems/context"]`).
+
 ## 0.7.0
 
 - **Subagents**: what an Agent tool's subagent does is kept on its row

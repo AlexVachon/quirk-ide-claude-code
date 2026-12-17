@@ -140,7 +140,7 @@ answers["diff/close_all"] = lambda p: 2
 fake = os.path.join(here, "tests", "fake_claude.py")
 init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"command": "python3 " + fake},
                                   "environment": {"path": ["/venv-a/bin"], "vars": {"VIRTUAL_ENV": "/venv-a"}}})
-check(init is not None and sorted(init["result"]["commands"]) == ["claude.mention", "claude.open"], "initialize: its commands")
+check(init is not None and sorted(init["result"]["commands"]) == ["claude.fix", "claude.mention", "claude.open"], "initialize: its commands")
 locks = glob.glob(os.path.join(home, ".claude", "ide", "*.lock"))
 check(len(locks) == 1, "a lock file in ~/.claude/ide")
 lock = json.load(open(locks[0]))
@@ -591,6 +591,30 @@ ide_request("command/run", {"id": "claude.open", "args": None})
 check(wait_view(lambda r: any(t == "● Auto mode" for t in texts(r))), "initialPermissionMode auto: the chat starts in Auto mode")
 check(wait_until(lambda: os.path.exists(os.path.join(work, "argv.json")))
       and json.load(open(os.path.join(work, "argv.json")))[-2:] == ["--permission-mode", "auto"], "... and claude with --permission-mode auto")
+ide_request("shutdown", None)
+ide_send({"jsonrpc": "2.0", "method": "exit"})
+proc.wait(timeout=10)
+
+# Fix with Claude (a problem's lightbulb or right-click): the chat opened even with useTerminal, asked to fix it,
+# the lines around it @-mentioned (and so sent with it).
+proc = subprocess.Popen(["quirk", "run", "main.qk"], cwd=here, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+ide_buf = b""; seen[:] = []; answers_got[:] = []
+work = tempfile.mkdtemp(prefix="claude-fix-")
+with open(os.path.join(work, "a.qk"), "w") as f:
+    f.write("".join("line %d\n" % i for i in range(1, 11)))
+ide_request("initialize", {"folder": work, "path": here, "ide_version": "0.1.0",
+                           "settings": {"command": "python3 " + fake, "useTerminal": True}})
+view["root"] = None
+ide_request("command/run", {"id": "claude.fix", "args": {"path": os.path.join(work, "a.qk"), "line": 4, "col": 2,
+                                                         "message": "bad name 'x'\nmore", "severity": "error"}})
+want = "Fix this error in @a.qk#L3-7 (line 5, col 3): bad name 'x'"
+check(wait_view(lambda r: any(t == "You said: **" + want + "**" for t in texts(r))), "Fix with Claude: the chat asked to fix it")
+check(not any(m == "terminal/open" for m, p in seen), "... in the chat, not a terminal (useTerminal)")
+content = json.load(open(os.path.join(work, "content.json")))
+check(any("line 3" in c["text"] and "line 7" in c["text"] and "line 8" not in c["text"] for c in content[:-1]),
+      "... lines 3-7 sent with it")
+ide_request("command/run", {"id": "claude.fix", "args": None})
+check(pump(lambda: any(m == "ide/message" and "no problem" in p["text"] for m, p in seen), 10), "no problem given: said so")
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 proc.wait(timeout=10)

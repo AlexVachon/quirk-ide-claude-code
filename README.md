@@ -79,6 +79,11 @@ your PATH.
 - **Claude Code: Insert At-Mention** (Ctrl+Alt+K) puts `@file#L3-7` for the
   lines you've selected into the chat's prompt (with the chat open), or
   tells a terminal Claude.
+- **Fix with Claude**: in an error's quick fixes (the lightbulb, Ctrl+.)
+  and on a problem's right-click in Problems. The chat opens and asks
+  Claude to fix it, with the file and the lines around it
+  (`@src/a.qk#L3-7`). While Claude is working, it goes into the prompt
+  for you to send.
 - Claude's edits open as a diff tab with **Accept** and **Reject** buttons.
   You can change the proposed side before accepting. Saving it (Ctrl+S) also
   accepts. Closing the tab rejects.

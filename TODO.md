@@ -6,9 +6,6 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **Fix with Claude**: on a Problems row and in an error's quick fixes —
-      the chat opened with the error, the file and the lines around it
-      `[ide]`
 - [ ] **Images in the prompt**: attach an image file (📎, or an `@` of a
       .png / .jpg), sent as an image block; pasting one from the clipboard
       needs images in the clipboard `[lib: window]`
@@ -20,6 +17,9 @@ Quirk IDE or a library rather than here.
 
 ## Done
 
+- [x] Fix with Claude: in an error's quick fixes and a problem's
+      right-click, the chat asked to fix it with the lines around it
+      (the IDE's `editor/quickfix` / `problems/context` menus) (0.8.0)
 - [x] Subagents: an Agent row says what its subagent is doing and how
       many tools it used; opened, each step and what it said last
       (`parent_tool_use_id`, `--forward-subagent-text`, `task_*`) (0.7.0)

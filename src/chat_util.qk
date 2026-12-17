@@ -348,3 +348,21 @@ define mention_note(folder: String, m: String) -> String {
     }
     return "<ide_mention>The user mentioned the lines " + String(first) + " to " + String(last) + " of " + full + ":\n" + "\n".join(picked) + "</ide_mention>"
 }
+
+---
+Fix with Claude's message for a problem (the IDE's `args`: path, line and
+col from 0, message, severity): "Fix this error in @src/a.qk#L3-7 (line 5,
+col 2): <message>" — the lines around it @-mentioned, so they go with it.
+---
+define fix_text(folder: String, args: Map) -> String {
+    path := _s(args, "path")
+    if folder != "" and path.startswith(folder + "/") { path = path.substring(folder.length() + 1, path.length()) }
+    line := args.has("line") and args["line"] != null ? Int(args["line"]) + 1 : 1
+    col := args.has("col") and args["col"] != null ? Int(args["col"]) + 1 : 1
+    severity := _s(args, "severity")
+    if severity == "" or severity == "error" { severity = "error" } elif severity == "note" or severity == "info" or severity == "hint" { severity = "problem" }
+    first := line > 2 ? line - 2 : 1
+    message := _s(args, "message").split("\n")[0]
+    return "Fix this " + severity + " in @" + path + "#L" + String(first) + "-" + String(line + 2)
+           + " (line " + String(line) + ", col " + String(col) + "): " + String(message).trim()
+}

@@ -18,6 +18,7 @@ from src.mcp use { tools, diagnostics_for, selection_params, text_result, file_u
 from src.chat use { Chat, VIEW }
 from src.chat_env use { chat_env }
 from src.chat_modes use { known_mode }
+from src.chat_util use { fix_text }
 
 struct Claude {
     ext: extension.Extension
@@ -252,18 +253,17 @@ struct Claude {
 
     --- Claude Code: Open — the chat beside the current file (useTerminal: `claude` in a terminal tab), told where the IDE is. ---
     define open(self) -> void {
-        command := ["claude"]
-        if self.ext.settings.has("command") and String(self.ext.settings["command"]).trim() != "" {
-            command = []
-            for w in String(self.ext.settings["command"]).trim().split(" ") {
-                if String(w) != "" { command.append(String(w)) }
-            }
-        }
-        env := self._claude_env()
         if self.ext.settings.has("useTerminal") and self.ext.settings["useTerminal"] == true {
-            self.ext.terminal("Claude Code", command, env=env)
+            self.ext.terminal("Claude Code", self._command(), env=self._claude_env())
             return
         }
+        self.open_chat()
+    }
+
+    --- The chat opened (made first), with the command and environment as set now. ---
+    define open_chat(self) -> void {
+        command := self._command()
+        env := self._claude_env()
         if self.chat == null {
             self.chat = Chat(self.ext, command, env)
             // (initialPermissionMode: the mode a new chat starts in — "auto": no card for what's safe)
@@ -274,6 +274,39 @@ struct Claude {
         self.chat.command = command
         self.chat.env = env
         self.chat.open()
+    }
+
+    // `claude`, or the command setting's words.
+    define _command(self) -> List {
+        command := ["claude"]
+        if self.ext.settings.has("command") and String(self.ext.settings["command"]).trim() != "" {
+            command = []
+            for w in String(self.ext.settings["command"]).trim().split(" ") {
+                if String(w) != "" { command.append(String(w)) }
+            }
+        }
+        return command
+    }
+
+    ---
+    Fix with Claude (a problem's lightbulb or right-click; `args`: its path,
+    line, col, message, severity): the chat opened (useTerminal or not),
+    asked to fix it — put in its prompt instead while Claude is working on
+    something else.
+    ---
+    define fix(self, args: Any) -> void {
+        if args == null or type(args) != "Map" {
+            self.ext.message("Fix with Claude: no problem given")
+            return
+        }
+        text := fix_text(self.ext.folder, args as Map)
+        self.open_chat()
+        if self.chat.busy {
+            self.ext.view_patch(VIEW, "prompt", props={"text": text})
+            self.ext.message("Claude is working — the fix is in its prompt")
+            return
+        }
+        self.chat.send(text)
     }
 
     --- What claude runs with: where the IDE is, in the folder's chosen environments (chat_env.qk). ---
@@ -312,6 +345,7 @@ define main() -> void {
     ext.on_stop = fn() { claude.stop() }
     ext.command("claude.open", fn(args) { claude.open() })
     ext.command("claude.mention", fn(args) { claude.mention() })
+    ext.command("claude.fix", fn(args) { claude.fix(args) })
     ext.on("editor/selection", fn(p) { claude.selected(p) })
     ext.on_view(VIEW, fn(e) { if claude.chat != null { claude.chat.event(e) } })
     ext.on("environment/changed", fn(p) { claude.environment_changed() })
