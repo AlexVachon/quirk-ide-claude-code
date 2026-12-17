@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.1
+
+- Claude Code: Open (and Fix with Claude) splits the window for the chat
+  at once, "Starting Claude Code..." in it while the extension starts,
+  instead of a few seconds later. Needs the Quirk IDE from 2026-12-17
+  (an older one ignores it).
+
 ## 0.14.0
 
 - **Attached pictures, as VS Code's**: each one is a chip at the top of

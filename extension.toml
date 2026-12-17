@@ -4,7 +4,7 @@
 # reads the Problems, and runs in the folder's chosen environment.
 name = "claude-code"                 # its id (settings: "extensions.claude-code.*")
 display_name = "Claude Code"
-version = "0.14.0"
+version = "0.14.1"
 description = "Claude Code beside your files: a chat (or its terminal UI) connected to the IDE — the selection, @-mentions, permission cards, its edits as diffs, the Problems"
 publisher = "AlexVachon"
 repository = "github.com/AlexVachon/quirk-ide-claude-code"
@@ -19,6 +19,7 @@ title = "Claude Code: Open"
 keys = "Ctrl+Escape"
 menu = "editor/title"                # a button at the right end of the editor tabs' row (as VS Code's)
 icon = "icon.png"
+opens = "claude.chat"                # (its tab split beside the file at once, while the extension starts)
 
 [[commands]]
 id = "claude.mention"
@@ -30,6 +31,7 @@ when = "editor"                      # (the keys work in an editor)
 id = "claude.fix"
 title = "Fix with Claude"
 menu = ["editor/quickfix", "problems/context"]   # in a problem's lightbulb menu (Ctrl+.) and its right-click in Problems
+opens = "claude.chat"
 
 [[settings]]
 key = "command"
