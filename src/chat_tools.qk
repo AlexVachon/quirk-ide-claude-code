@@ -8,6 +8,7 @@ use fs
 use extension
 from .chat use { Chat }
 from .chat_util use { tool_summary, result_summary, result_text, edit_counts, _s }
+from .chat_agents use { is_agent }
 
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"
@@ -188,6 +189,11 @@ extend Chat {
         kids := [head]
         result := String(tool["result"])
         failed := tool["failed"] == true
+        if is_agent(name) {
+            kids.append_all(self.agent_kids(tool, open))          // (what its subagent does: chat_agents.qk)
+            if open { kids.append_all(self._details(tool)) }
+            return {"kind": "column", "key": key, "dot": dot, "spacing": 4, "children": kids}
+        }
         if result != "" { kids.append({"kind": "text", "spans": [{"text": "⎿  ", "color": "muted"}, {"text": result, "color": failed ? "error" : "muted"}]}) }
         diff: List = tool["diff"]
         if diff.length() > 0 and not failed {

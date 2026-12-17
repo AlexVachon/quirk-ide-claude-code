@@ -1,0 +1,161 @@
+// Subagents, as VS Code's: what an Agent (Task) tool's subagent does is
+// kept on its row instead of dropped. Claude Code sends the subagent's
+// messages with `parent_tool_use_id` set to the Agent tool's id (its tool
+// calls, their results; its text with --forward-subagent-text), and system
+// `task_*` events (what it's doing now, whether it runs in the background,
+// when it's done). Folded, the row says what it's doing now and how many
+// tools it used; opened (a click), each of its tool calls is a line in a
+// box under it, then what it said last.
+from .chat use { Chat }
+from .chat_util use { _s, tool_summary, result_summary, edit_counts }
+
+// The most of a subagent's steps shown opened (the latest ones).
+_STEPS_SHOWN := 30
+
+--- True if `name` is the tool that starts a subagent ("Agent"; "Task" before). ---
+define is_agent(name: String) -> Bool {
+    return name == "Agent" or name == "Task"
+}
+
+--- "3 tool uses" (1: "1 tool use"). ---
+define uses_text(n: Int) -> String {
+    return String(n) + (n == 1 ? " tool use" : " tool uses")
+}
+
+extend Chat {
+    // The Agent row `parent` (a tool id) is about, or null (not one of this chat's).
+    define _agent(self, parent: String) -> Map {
+        if parent == "" or not self._tools.has(parent) { return null }
+        tool: Map = self._tools[parent]
+        if not is_agent(String(tool["name"])) { return null }
+        self._agent_init(tool)
+        return tool
+    }
+
+    ---
+    A message of a subagent's (`m`: assistant or user, its
+    parent_tool_use_id set): its tool calls and their results, and what it
+    says, on its Agent's row.
+    ---
+    define subagent_message(self, m: Map) -> void {
+        tool := self._agent(_s(m, "parent_tool_use_id"))
+        if tool == null or not m.has("message") or type(m["message"]) != "Map" { return }
+        msg: Map = m["message"]
+        if not msg.has("content") or type(msg["content"]) != "List" { return }
+        steps: List = tool["steps"]
+        ids: Map = tool["step_ids"]
+        changed := false
+        for b in msg["content"] {
+            if type(b) != "Map" { continue }
+            bm: Map = b
+            bt := _s(bm, "type")
+            if _s(m, "type") == "assistant" and bt == "tool_use" {
+                input: Map = bm.has("input") and type(bm["input"]) == "Map" ? bm["input"] : {}
+                name := _s(bm, "name")
+                ids[_s(bm, "id")] = steps.length()
+                steps.append({"name": name, "summary": tool_summary(name, input), "dot": "muted", "result": "", "failed": false,
+                              "counts": edit_counts(name, input, "")})
+                changed = true
+            } elif _s(m, "type") == "assistant" and bt == "text" and _s(bm, "text").trim() != "" {
+                tool["said"] = _s(bm, "text").trim()
+                changed = true
+            } elif _s(m, "type") == "user" and bt == "tool_result" and ids.has(_s(bm, "tool_use_id")) {
+                step: Map = steps[Int(ids[_s(bm, "tool_use_id")])]
+                failed := bm.has("is_error") and bm["is_error"] == true
+                step["dot"] = failed ? "error" : "success"
+                step["failed"] = failed
+                step["result"] = result_summary(String(step["name"]), bm.has("content") ? bm["content"] : null, step["counts"], failed)
+                changed = true
+            }
+        }
+        if changed and not tool.has("hidden") { self._patch_tool(tool) }
+    }
+
+    ---
+    A system `task_*` event about a subagent: what it's doing now
+    (task_progress), that it runs in the background (task_started), that
+    it's done (task_notification). True if it was one.
+    ---
+    define task_event(self, m: Map) -> Bool {
+        sub := _s(m, "subtype")
+        if not sub.startswith("task_") { return false }
+        tool := self._agent(_s(m, "tool_use_id"))
+        if tool == null { return true }
+        if sub == "task_started" {
+            tool["background"] = m.has("is_backgrounded") and m["is_backgrounded"] == true
+        } elif sub == "task_progress" {
+            tool["doing"] = _s(m, "description")
+        } elif sub == "task_notification" {
+            tool["finished"] = true
+            tool["doing"] = ""
+            if tool["background"] == true and _s(m, "status") != "" {
+                failed := _s(m, "status") != "completed"
+                tool["dot"] = failed ? "error" : "success"
+                tool["failed"] = failed
+                tool["result"] = failed ? "Stopped: " + _s(m, "status") : "Done (it ran in the background)"
+            }
+        } else {
+            return true
+        }
+        if not tool.has("hidden") { self._patch_tool(tool) }
+        return true
+    }
+
+    ---
+    An Agent row's lines under its head: folded, what it's doing now (or
+    how it ended) and how many tools it used; opened, each step in a box,
+    then what it said last.
+    ---
+    define agent_kids(self, tool: Map, open: Bool) -> List {
+        self._agent_init(tool)
+        steps: List = tool["steps"]
+        result := String(tool["result"])
+        failed := tool["failed"] == true
+        running := String(tool["dot"]) == "muted" or (tool["background"] == true and tool["finished"] != true)
+        line := ""
+        if running {
+            doing := String(tool["doing"])
+            if doing == "" and steps.length() > 0 {
+                last: Map = steps[steps.length() - 1]
+                doing = String(last["name"]) + (String(last["summary"]) != "" ? "  " + String(last["summary"]) : "")
+            }
+            line = (doing != "" ? doing : "Starting") + "…"
+            if tool["background"] == true { line = line + "  (in the background)" }
+        } else {
+            line = result
+        }
+        if steps.length() > 0 { line = line + (line != "" ? " · " : "") + uses_text(steps.length()) }
+        out := []
+        if line != "" {
+            out.append({"kind": "text", "spans": [{"text": "⎿  ", "color": "muted"}, {"text": line, "color": failed and not running ? "error" : "muted"}]})
+        }
+        if not open or (steps.length() == 0 and String(tool["said"]) == "") { return out }
+        rows := []
+        first := steps.length() > _STEPS_SHOWN ? steps.length() - _STEPS_SHOWN : 0
+        if first > 0 { rows.append({"kind": "text", "color": "muted", "text": "… " + String(first) + " earlier steps"}) }
+        for i: Int in first..steps.length() {
+            s: Map = steps[i]
+            spans := [{"text": "● ", "color": String(s["dot"])}, {"text": String(s["name"]), "weight": "semibold"}]
+            if String(s["summary"]) != "" { spans.append({"text": "  " + String(s["summary"]), "color": "muted"}) }
+            rows.append({"kind": "text", "spans": spans})
+            if String(s["result"]) != "" {
+                rows.append({"kind": "text", "spans": [{"text": "    ⎿  ", "color": "muted"},
+                                                       {"text": String(s["result"]), "color": s["failed"] == true ? "error" : "muted"}]})
+            }
+        }
+        if String(tool["said"]) != "" { rows.append({"kind": "markdown", "text": String(tool["said"])}) }
+        out.append({"kind": "box", "background": "none", "border": "border", "radius": 6, "padding": 8, "spacing": 4,
+                    "children": rows})
+        return out
+    }
+
+    define _agent_init(self, tool: Map) -> void {
+        if tool.has("steps") { return }
+        tool["steps"] = []
+        tool["step_ids"] = {}
+        tool["said"] = ""
+        tool["doing"] = ""
+        tool["background"] = false
+        tool["finished"] = false
+    }
+}

@@ -79,6 +79,34 @@ for line in sys.stdin:
     for piece in ["You said: ", "**" + text + "**"]:
         out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}})
     out({"type": "assistant", "message": {"content": [{"type": "text", "text": "You said: **" + text + "**"}]}})
+    if text.startswith("agent:") or text.startswith("agentbg:"):
+        # A subagent: the Agent tool, its steps (parent_tool_use_id), its progress (task_*), then the Agent's result.
+        bg = text.startswith("agentbg:")
+        aid = "agent%d" % n
+        out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": aid, "name": "Agent",
+                                                           "input": {"description": "Look around", "prompt": "List the files", "subagent_type": "general-purpose"}}]}})
+        out({"type": "system", "subtype": "task_started", "task_id": "t%d" % n, "tool_use_id": aid, "description": "Look around", "is_backgrounded": bg})
+        if bg:
+            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": "Async agent launched"}]}})
+        out({"type": "user", "parent_tool_use_id": aid, "message": {"content": [{"type": "text", "text": "List the files"}]}})
+        out({"type": "assistant", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_use", "id": "s1-%d" % n, "name": "Bash", "input": {"command": "ls"}}]}})
+        out({"type": "system", "subtype": "task_progress", "task_id": "t%d" % n, "tool_use_id": aid, "description": "Running ls"})
+        out({"type": "stream_event", "parent_tool_use_id": aid, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "IGNORED"}}})
+        if text.endswith("wait"):            # (the test looks at it while it runs, then says go on)
+            while True:                      # (requests meanwhile answered, as the real one does)
+                w = json.loads(sys.stdin.readline())
+                if w.get("type") != "control_request": break
+                res = {"applied": {"model": model, "effort": effort}} if w["request"]["subtype"] == "get_settings" else {}
+                out({"type": "control_response", "response": {"subtype": "success", "request_id": w["request_id"], "response": res}})
+        out({"type": "user", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_result", "tool_use_id": "s1-%d" % n, "content": "a.txt\nb.txt"}]}})
+        out({"type": "assistant", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_use", "id": "s2-%d" % n, "name": "Read", "input": {"file_path": "/x/nope.txt"}}]}})
+        out({"type": "user", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_result", "tool_use_id": "s2-%d" % n, "is_error": True, "content": "File does not exist."}]}})
+        out({"type": "assistant", "parent_tool_use_id": aid, "message": {"content": [{"type": "text", "text": "There are **two** files."}]}})
+        out({"type": "system", "subtype": "task_notification", "task_id": "t%d" % n, "tool_use_id": aid, "status": "completed"})
+        if not bg:
+            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": [{"type": "text", "text": "There are two files."}]}]}})
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        continue
     if text.startswith("no edit"):
         out({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
         continue

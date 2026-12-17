@@ -6,9 +6,6 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **Subagents**: what a Task's subagent does (its tool calls, its text)
-      nested under the Task's row, folded, instead of dropped
-      (`parent_tool_use_id`)
 - [ ] **Fix with Claude**: on a Problems row and in an error's quick fixes —
       the chat opened with the error, the file and the lines around it
       `[ide]`
@@ -23,6 +20,9 @@ Quirk IDE or a library rather than here.
 
 ## Done
 
+- [x] Subagents: an Agent row says what its subagent is doing and how
+      many tools it used; opened, each step and what it said last
+      (`parent_tool_use_id`, `--forward-subagent-text`, `task_*`) (0.7.0)
 - [x] The model and its effort: picks on the line over the prompt
       (`initialize`'s `models`, `set_model`, `apply_flag_settings`
       effortLevel, `get_settings`), kept for the next chat (0.6.0)

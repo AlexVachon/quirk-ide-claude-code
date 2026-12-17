@@ -523,6 +523,25 @@ shown = [t for t in texts(view["root"]) if t.startswith("answer ")]
 check(len(shown) == 300 and shown[0].startswith("answer 4700 "), "a long one: its last 300 messages (%d)" % len(shown))
 check(any(t.startswith("Earlier messages aren't shown") for t in texts(view["root"])), "a long one: the earlier ones noted")
 
+# A subagent: its steps on the Agent's row — folded, what it's doing now and how many tools; opened, each step.
+def agent_row(r):
+    return next((n for n in find(r, "messages")["children"] if any(t.startswith("Agent  Look around") for t in texts(n))), None)
+view_event("prompt", "submit", "agent: wait")
+check(wait_view(lambda r: agent_row(r) is not None and "⎿  Running ls… · 1 tool use" in texts(agent_row(r))), "a subagent running: what it's doing, its tool uses")
+check(not any("IGNORED" in t for t in texts(view["root"])), "a subagent's streamed text: not in the transcript")
+view_event("prompt", "submit", "go on")
+check(wait_view(lambda r: "⎿  There are two files. · 2 tool uses" in texts(agent_row(r))), "a subagent done: its result, its tool uses")
+row = agent_row(view["root"])
+check(not any(t.startswith("● Bash") for t in texts(row)), "folded: its steps not shown")
+view_event(next(k for k in all_keys(row) if k.startswith("open:")), "click")
+check(wait_view(lambda r: "● Bash  ls" in texts(agent_row(r))), "opened: each step (Bash ls)")
+row = agent_row(view["root"])
+check("● Read  /x/nope.txt" in texts(row) and any(t.endswith("File does not exist.") for t in texts(row)), "opened: a failed step and its error")
+check("There are **two** files." in texts(row), "opened: what the subagent said last")
+view_event("prompt", "submit", "agentbg:")
+check(wait_view(lambda r: sum(1 for t in texts(r) if t == "⎿  Done (it ran in the background) · 2 tool uses") == 1),
+      "a background subagent: done when its task says so, not when the Agent tool returned")
+
 # New conversation: the transcript emptied.
 view_event("new", "click")
 check(wait_view(lambda r: not any("Two is 2." in t for t in texts(r)) and find(r, "empty") is not None), "new chat: the transcript emptied")

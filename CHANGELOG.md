@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- **Subagents**: what an Agent tool's subagent does is kept on its row
+  (it was dropped). Folded, the row says what it's doing now and how
+  many tools it used; opened, each step with how it went, and what the
+  subagent said last. One in the background is done when its task is.
+
 ## 0.6.0
 
 - **The model and its effort**, as VS Code's: on the line over the

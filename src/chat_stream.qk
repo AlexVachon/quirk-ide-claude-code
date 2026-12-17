@@ -73,6 +73,7 @@ extend Chat {
         mm: Map = m
         kind := _s(mm, "type")
         if kind == "system" {
+            if self.task_event(mm) { return }                  // (a subagent's progress: chat_agents.qk)
             if _s(mm, "subtype") == "init" {
                 self.session = _s(mm, "session_id")
                 if _s(mm, "model") != "" { self.model = _s(mm, "model") }
@@ -80,14 +81,22 @@ extend Chat {
                 self._set_toolbar()
             }
         } elif kind == "stream_event" {
+            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null { return }     // (a subagent's: its whole messages come too)
             if mm.has("event") and type(mm["event"]) == "Map" { self._stream_event(mm["event"]) }
         } elif kind == "assistant" {
-            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null { return }     // (a subagent's)
+            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null {     // (a subagent's: on its Agent's row)
+                self.subagent_message(mm)
+                return
+            }
             if mm.has("message") and type(mm["message"]) == "Map" {
                 self.saw_usage(mm["message"])
                 self._assistant(mm["message"])
             }
         } elif kind == "user" {
+            if mm.has("parent_tool_use_id") and mm["parent_tool_use_id"] != null {
+                self.subagent_message(mm)
+                return
+            }
             if mm.has("message") and type(mm["message"]) == "Map" { self._tool_results(mm["message"]) }
         } elif kind == "result" {
             self.saw_result(mm)

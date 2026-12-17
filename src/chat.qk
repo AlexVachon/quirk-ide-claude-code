@@ -22,6 +22,7 @@ use .chat_ask
 use .chat_header
 use .chat_stream
 use .chat_model
+use .chat_agents
 
 VIEW := "claude.chat"
 
@@ -331,7 +332,7 @@ struct Chat {
         args := []
         args.append_all(self.command)
         args.append_all(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                         "--include-partial-messages", "--permission-prompt-tool", "stdio"])
+                         "--include-partial-messages", "--permission-prompt-tool", "stdio", "--forward-subagent-text"])
         if self.resume != "" { args.append_all(["--resume", self.resume]) }
         if self.mode != "default" { args.append_all(["--permission-mode", self.mode]) }
         args.append_all(self.model_args())

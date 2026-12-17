@@ -22,6 +22,12 @@ your PATH.
   its row as a diff (removed lines on red, added on green). The todo list
   is a checklist. Claude's thinking is a **Thinking** row; click it to
   read it.
+- When Claude hands work to a subagent (the **Agent** tool), its row
+  says what the subagent is doing now and how many tools it has used
+  (`⎿  Running the tests… · 4 tool uses`), and how it ended once it's
+  done; a subagent running in the background says so. Click the row to
+  see each of its steps (green or red, with what came of each) and what
+  it said last.
 - **The permission mode**, under the prompt: **Ask before edits**, **Edit
   automatically**, **Plan mode** or **Auto mode**. Click it or press
   **Shift+Tab** for the next one. Claude Code switches at once, even in
@@ -161,7 +167,8 @@ The test plays both sides, the IDE and the CLI. It checks:
 - the chat, against a fake `claude` (`tests/fake_claude.py`): a message
   streamed back, a permission card allowed (the file edited, +2 -1 in the
   header) and denied, the mode (Shift+Tab, its button; Auto mode, and
-  refused), the model and effort picks (switched at once, kept for a new
+  refused), a subagent (running, done, opened, in the background), the
+  model and effort picks (switched at once, kept for a new
   chat), a command's card
   with its "don't ask again", a row opened, a question answered, a plan
   (its thinking and todos) kept planning with typed feedback and then
