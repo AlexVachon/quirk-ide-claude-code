@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- **Past conversations in a popover, as VS Code's**: the clock in the
+  chat's header opens them in a dropdown under it, over the
+  conversation, instead of replacing the whole chat. A search box at its
+  top (type to narrow them, Enter for the first), each one's title and
+  when, × to delete one; click one to show it and continue it. Escape, a
+  click outside or the clock again closes it. Needs the Quirk IDE from
+  2026-12-18; an older one lists them in the chat as before.
+
 ## 0.14.1
 
 - Claude Code: Open (and Fix with Claude) splits the window for the chat

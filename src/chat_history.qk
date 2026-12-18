@@ -1,6 +1,7 @@
-// The chat's history: past conversations as a list in the chat (the clock
-// in its header shows it, again hides it) — newest first, each its first
-// prompt and when, a search box narrowing them by words, × to delete one
+// The chat's history: past conversations in a popover under the clock in
+// its header (VS Code's; an IDE without popovers: a list in the chat, the
+// clock again hiding it) — newest first, each its first prompt and when, a
+// search box narrowing them by words (Enter: the first), × to delete one
 // (asked first); a row clicked shows that conversation and continues it.
 // And the prompt's own history: Up / Down in it go through what was
 // typed in this folder — sent from the chat (prompts_file) or in Claude
@@ -16,6 +17,11 @@ from .chat_util use { sessions_dir, session_title }
 
 // The chat's view (chat.qk's VIEW).
 _VIEW := "claude.chat"
+
+// The popover's id, its width and the tallest its list is.
+_POPOVER := "history_popover"
+_POP_W := 380
+_POP_H := 360
 
 // The conversations listed; the prompts Up / Down go through.
 _LISTED := 100
@@ -107,15 +113,53 @@ extend Chat {
         return String(self._titles[k])
     }
 
-    --- The clock: the list shown, or the chat again. ---
+    --- The clock: the popover of past conversations (an IDE without popovers: the list in the chat, or the chat again). ---
     define toggle_history(self) -> void {
-        self.history_shown = not self.history_shown
+        if self.history_shown {
+            self.history_shown = false
+            self.render()
+            return
+        }
+        if self._history_open {
+            self._close_history()
+            return
+        }
         self.history_query = ""
-        self.render()
+        self._history_open = true
+        self.ext.request_later("view/popover", self._history_popover(), fn(result, error) {
+            if error != null or result != true {
+                self._history_open = false
+                self.history_shown = true
+                self.render()
+            }
+        })
     }
 
-    --- The list's nodes for the search typed: a row per conversation (the current one outlined). ---
-    define history_rows(self) -> List {
+    // The popover's request: its search box over the rows, under the clock.
+    define _history_popover(self) -> Map {
+        root := {"kind": "column", "spacing": 4, "children": [
+            {"kind": "input", "key": "history_search", "lines": 1, "changes": true, "text": self.history_query,
+             "placeholder": "Search past conversations"},
+            {"kind": "column", "key": "sessions", "spacing": 2, "children": self.history_rows(compact=true)}]}
+        return {"view": _VIEW, "id": _POPOVER, "key": "history", "width": _POP_W, "height": _POP_H, "root": root}
+    }
+
+    // The rows again: the popover's, or the list in the chat.
+    define _history_again(self) -> void {
+        if self._history_open {
+            self.ext.request_later("view/popover", self._history_popover(), fn(r, e) { })
+        } elif self.history_shown {
+            self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+        }
+    }
+
+    define _close_history(self) -> void {
+        self._history_open = false
+        self.ext.request_later("view/popover_close", {"view": _VIEW}, fn(r, e) { })
+    }
+
+    --- The list's nodes for the search typed: a row per conversation (the current one outlined; `compact`: the popover's, flat rows). ---
+    define history_rows(self, compact: Bool = false) -> List {
         rows := []
         now := time.unix_now()
         some := false
@@ -126,13 +170,14 @@ extend Chat {
             some = true
             if not title_matches(title, self.history_query) { continue }
             id := String(s[2])
-            row := {"kind": "box", "key": "session:" + id, "click": true, "padding": 8, "radius": 6, "background": "surface",
+            row := {"kind": "box", "key": "session:" + id, "click": true, "padding": compact ? 6 : 8, "radius": 6,
+                    "background": compact ? (id == self.session ? "surface" : "none") : "surface",
                     "tooltip": "Show it and continue it", "children": [
                 {"kind": "row", "spacing": 8, "children": [
                     {"kind": "text", "text": title, "expand": true},
                     {"kind": "text", "text": ago(Int(s[0]), now), "color": "muted"},
                     {"kind": "button", "key": "forget:" + id, "style": "ghost", "text": "×", "tooltip": "Delete this conversation"}]}]}
-            if id == self.session { row["border"] = "accent" }
+            if id == self.session and not compact { row["border"] = "accent" }
             rows.append(row)
             if rows.length() >= _LISTED { break }
         }
@@ -154,11 +199,13 @@ extend Chat {
 
     --- A history event (true: it was one). ---
     define history_event(self, key: String, what: String, value: String) -> Bool {
-        if key == "history" {
+        if key == _POPOVER and what == "closed" {                 // (Escape, a click outside)
+            self._history_open = false
+        } elif key == "history" {
             self.toggle_history()
         } elif key == "history_search" and what == "change" {
             self.history_query = value
-            self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+            self._history_again()
         } elif key == "history_search" and what == "submit" {
             self.history_query = value
             rows := self.history_rows()
@@ -183,6 +230,7 @@ extend Chat {
     define _open_session(self, id: String) -> void {
         path := self._path_of(id)
         if not fs.is_file(path) { return }
+        if self._history_open { self._close_history() }
         self.history_shown = false
         self.prompts = self.recent_prompts()                  // (its prompts in Up / Down too)
         self.load_session(path)
@@ -205,7 +253,7 @@ extend Chat {
             self.session = ""
             self.resume = ""
         }
-        self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+        self._history_again()
     }
 
     --- What was typed in this folder, oldest first (for Up / Down): prompts_file's and Claude Code's own history's. ---

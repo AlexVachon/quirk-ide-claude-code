@@ -510,7 +510,7 @@ check(pump(lambda: any(m == "view/patch" and p["key"] == "prompt" and p.get("pro
       "Insert At-Mention with the chat open: @file#L2 into its prompt")
 check(find(view["root"], "prompt").get("mentions") is True, "the prompt takes @-mentions")
 
-# History: the past conversations listed in the chat, searched, one deleted; one clicked: shown, continued with --resume.
+# History: the past conversations in a popover under the clock, searched, one deleted; one clicked: shown, continued with --resume.
 proj = os.path.join(home, ".claude", "projects", "".join(c if c.isalnum() else "-" for c in work))
 os.makedirs(proj, exist_ok=True)
 with open(os.path.join(proj, "old-one.jsonl"), "w") as f:
@@ -521,23 +521,33 @@ with open(os.path.join(home, ".claude", "history.jsonl"), "w") as f:
     f.write(json.dumps({"display": "elsewhere", "project": "/other", "timestamp": 2}) + "\n")
 with open(os.path.join(proj, "gone-one.jsonl"), "w") as f:
     f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "delete me later"}}) + "\n")
+pops.clear()
+def hist_pop(pred):
+    "The last history popover sent matches pred."
+    def ok():
+        got = [p for p in pops if isinstance(p, dict) and p.get("id") == "history_popover"]
+        return bool(got) and pred(got[-1]["root"])
+    return pump(ok, 10)
 view_event("history", "click")
-check(wait_view(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is not None
-                and find(r, "messages") is None and find(r, "prompt") is not None),
-      "history: the conversations listed instead of the transcript")
-check("what is two?" in texts(find(view["root"], "session:old-one")), "history: a row's title, its first prompt")
+check(hist_pop(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is not None),
+      "history: the conversations in a popover")
+hp = [p for p in pops if isinstance(p, dict) and p.get("id") == "history_popover"][-1]
+check(hp["key"] == "history" and hp["view"] == "claude.chat" and hp.get("height", 0) > 0 and find(hp["root"], "history_search") is not None,
+      "... under the clock, a search box over its list")
+check(find(view["root"], "messages") is not None, "history: the transcript still there under it")
+check("what is two?" in texts(find(hp["root"], "session:old-one")), "history: a row's title, its first prompt")
 view_event("history_search", "change", "TWO what")
-check(wait_view(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is None), "history: searched (every word, any case)")
+check(hist_pop(lambda r: find(r, "session:old-one") is not None and find(r, "session:gone-one") is None), "history: searched (every word, any case)")
 view_event("history_search", "change", "nothing like it")
-check(wait_view(lambda r: find(r, "no_sessions") is not None), "history: nothing found, said")
+check(hist_pop(lambda r: find(r, "no_sessions") is not None), "history: nothing found, said")
 view_event("history_search", "change", "")
 answers["input/pick"] = lambda p: 0 if [i[0] for i in p["items"]] == ["Delete", "Cancel"] and "delete me later" in p["placeholder"] else -1
 view_event("forget:gone-one", "click")
-check(wait_view(lambda r: find(r, "session:gone-one") is None and find(r, "session:old-one") is not None), "history: one deleted (asked first)")
+check(hist_pop(lambda r: find(r, "session:gone-one") is None and find(r, "session:old-one") is not None), "history: one deleted (asked first)")
 check(not os.path.exists(os.path.join(proj, "gone-one.jsonl")), "history: its file gone")
 view_event("session:old-one", "click")
 check(wait_view(lambda r: any(t == "Two is 2." for t in texts(r))), "history: a past conversation shown")
-check(find(view["root"], "sessions") is None, "history: the list hidden again")
+check(pump(lambda: "closed" in pops, 10), "history: the popover closed")
 hist = find(view["root"], "prompt").get("history", [])
 check("no edit: which quirk?" in hist and "typed in the terminal" in hist and "elsewhere" not in hist,
       "the prompt's Up / Down: what was sent from the chat and typed in claude here (%s)" % hist[-3:])
@@ -559,12 +569,16 @@ with open(os.path.join(proj, "big-one.jsonl"), "w") as f:
     pad = "x" * 3000
     for i in range(5000):
         f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "answer %d %s" % (i, pad)}]}}) + "\n")
+# (an IDE without popovers: the list in the chat instead of the transcript)
+answers["view/popover"] = lambda p: NO_METHOD
 view_event("history", "click")
-check(wait_view(lambda r: find(r, "session:big-one") is not None), "history: a long one listed")
+check(wait_view(lambda r: find(r, "session:big-one") is not None and find(r, "messages") is None), "history: a long one listed (no popovers: in the chat)")
+answers["view/popover"] = lambda p: pops.append(p) or True
 view_event("session:big-one", "click")
 check(wait_view(lambda r: any(t.startswith("answer 4999 ") for t in texts(r))), "a long one: its last message shown")
 shown = [t for t in texts(view["root"]) if t.startswith("answer ")]
 check(len(shown) == 300 and shown[0].startswith("answer 4700 "), "a long one: its last 300 messages (%d)" % len(shown))
+check(find(view["root"], "sessions") is None, "history: the list hidden again")
 check(any(t.startswith("Earlier messages aren't shown") for t in texts(view["root"])), "a long one: the earlier ones noted")
 
 # A subagent: its steps on the Agent's row — folded, what it's doing now and how many tools; opened, each step.
