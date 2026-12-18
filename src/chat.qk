@@ -27,10 +27,12 @@ use .chat_images
 use .chat_rewind
 from .chat_images use { mentioned_image }
 
+// The first chat's view (Claude Code: Open); another's: "claude.chat.2", ... (Open in New Tab).
 VIEW := "claude.chat"
 
 struct Chat {
     ext: extension.Extension
+    view: String             // its view's id (VIEW, or a new tab's)
     command: List            // how to run claude (the setting, or ["claude"])
     env: Map                 // what it gets (where the IDE is: CLAUDE_CODE_SSE_PORT)
     proc: process.Process
@@ -89,8 +91,9 @@ struct Chat {
     _titles: Map             // a conversation's file and mtime -> its title (read once)
     prompts: List            // what was typed in recent conversations: the prompt's Up / Down (oldest first)
 
-    define __init(self, ext: extension.Extension, command: List, env: Map) -> void {
+    define __init(self, ext: extension.Extension, command: List, env: Map, view: String = VIEW) -> void {
         self.ext = ext
+        self.view = view
         self.command = command
         self.env = env
         self.proc = null
@@ -162,7 +165,7 @@ struct Chat {
             } catch (e: Exception) {
             }
         }
-        self.ext.view_open(VIEW, "Claude Code", beside=true)
+        self.ext.view_open(self.view, "Claude Code", beside=true)
         if not self.opened {
             self.opened = true
             if self.prompts == null { self.prompts = self.recent_prompts() }
@@ -173,7 +176,7 @@ struct Chat {
 
     --- The whole view, as it is now. ---
     define render(self) -> void {
-        self.ext.view_set(VIEW, self.tree())
+        self.ext.view_set(self.view, self.tree())
     }
 
     define tree(self) -> Map {
@@ -199,14 +202,14 @@ struct Chat {
 
     define _set_toolbar(self) -> void {
         if not self.opened { return }
-        self.ext.view_patch(VIEW, "toolbar", children=self._toolbar())
-        self.ext.view_patch(VIEW, "statusbar", children=self.status_kids())
+        self.ext.view_patch(self.view, "toolbar", children=self._toolbar())
+        self.ext.view_patch(self.view, "statusbar", children=self.status_kids())
     }
 
     --- Insert At-Mention (Ctrl+Alt+K) with the chat open: "@file#L3-7 " into its prompt, the chat shown. ---
     define mention(self, cur: Map) -> void {
-        self.ext.view_open(VIEW, "Claude Code", beside=true)
-        self.ext.view_patch(VIEW, "prompt", props={"insert": mention_text(self.ext.folder, cur)})
+        self.ext.view_open(self.view, "Claude Code", beside=true)
+        self.ext.view_patch(self.view, "prompt", props={"insert": mention_text(self.ext.folder, cur)})
     }
 
     --- The IDE's file or selection changed (editor/selection): told with the next message. ---
@@ -233,14 +236,14 @@ struct Chat {
         first := self._messages.length() == 0
         self._messages.append(node)
         if first {
-            self.ext.view_patch(VIEW, "messages", children=self._messages)
+            self.ext.view_patch(self.view, "messages", children=self._messages)
         } else {
-            self.ext.view_patch(VIEW, "messages", append=[node])
+            self.ext.view_patch(self.view, "messages", append=[node])
         }
     }
 
     define _set_header(self) -> void {
-        self.ext.view_patch(VIEW, "header", children=self._header()["children"])
+        self.ext.view_patch(self.view, "header", children=self._header()["children"])
     }
 
 
@@ -286,11 +289,11 @@ struct Chat {
         } elif (key == "prompt" and what == "key") or key == "mode" {
             self.cycle_mode()
         } elif key == "at" or key == "slash" {
-            self.ext.view_patch(VIEW, "prompt", props={"insert": key == "at" ? "@" : "/"})
+            self.ext.view_patch(self.view, "prompt", props={"insert": key == "at" ? "@" : "/"})
         } elif key == "send" {
             text := self._prompt_text()
             if text.trim() != "" or self.attached.length() > 0 {
-                self.ext.view_patch(VIEW, "prompt", props={"text": ""})
+                self.ext.view_patch(self.view, "prompt", props={"text": ""})
                 self.send(text)
             }
         } elif key == "prompt" and what == "picture" {
@@ -353,7 +356,7 @@ struct Chat {
     // The prompt's text (the Send button: the IDE doesn't send it with the click).
     define _prompt_text(self) -> String {
         try {
-            return self.ext.view_value(VIEW, "prompt")
+            return self.ext.view_value(self.view, "prompt")
         } catch (e: Exception) {
             return ""
         }
@@ -472,7 +475,7 @@ struct Chat {
             }
         }
         self.commands = out
-        if self.opened { self.ext.view_patch(VIEW, "prompt", props={"completions": out}) }
+        if self.opened { self.ext.view_patch(self.view, "prompt", props={"completions": out}) }
     }
 
     --- Claude Code stopped (a new chat, another conversation, the IDE closing). ---

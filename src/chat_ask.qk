@@ -10,8 +10,6 @@ use extension
 from .chat use { Chat }
 from .chat_util use { _s }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 --- AskUserQuestion's questions (maps). ---
 define questions_of(input: Map) -> List {
@@ -120,7 +118,7 @@ extend Chat {
                 return
             }
         }
-        self.ext.view_patch(_VIEW, String(ask["key"]), children=self._question_kids(id))
+        self.ext.view_patch(self.view, String(ask["key"]), children=self._question_kids(id))
     }
 
     --- The answers sent (`typed`: what was typed in the prompt — the first question with none picked gets it). ---
@@ -151,7 +149,7 @@ extend Chat {
             rows.append({"kind": "text", "spans": [{"text": (_s(q, "header") != "" ? _s(q, "header") : _s(q, "question")) + ": ", "color": "muted"},
                                                    {"text": p.length() > 0 ? ", ".join(p) : "(no answer)", "weight": "semibold"}]})
         }
-        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"}, children=rows)
+        self.ext.view_patch(self.view, String(ask["key"]), props={"border": "border"}, children=rows)
         self._set_status("")
     }
 
@@ -196,7 +194,7 @@ extend Chat {
             self.set_mode(mode)
             said = how == "auto" ? "Plan approved: edits accepted" : "Plan approved: edits asked about"
         }
-        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"},
+        self.ext.view_patch(self.view, String(ask["key"]), props={"border": "border"},
                             children=[{"kind": "text", "text": said, "color": how == "no" ? "muted" : "success", "weight": "semibold"},
                                       {"kind": "markdown", "text": _s(input, "plan")}])
         self._set_status("")

@@ -9,8 +9,6 @@ use encoding.base64
 from .chat use { Chat }
 from .chat_util use { mentions }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 // The biggest picture sent (its bytes; base64 makes it 4/3 bigger).
 MAX_IMAGE_BYTES := 3750000
@@ -175,7 +173,7 @@ extend Chat {
     }
 
     define _set_attachments(self) -> void {
-        if self.opened { self.ext.view_patch(_VIEW, "attachments", children=self.attachment_chips()) }
+        if self.opened { self.ext.view_patch(self.view, "attachments", children=self.attachment_chips()) }
     }
 
     --- The attachments' chips: each its thumbnail, name and size, ×; clicked: previewed. ---
@@ -199,7 +197,7 @@ extend Chat {
     --- The `i`th attachment shown big, in the middle of the chat (Escape, ×, a click outside: closed). ---
     define preview(self, i: Int) -> void {
         if i < 0 or i >= self.attached.length() { return }
-        self.ext.request_later("view/popover", {"view": _VIEW, "id": "preview", "key": "prompt", "center": true,
+        self.ext.request_later("view/popover", {"view": self.view, "id": "preview", "key": "prompt", "center": true,
                                                 "root": {"kind": "image", "icon": String(self.attached[i]), "fit": "contain"}}, fn(result, error) {})
     }
 

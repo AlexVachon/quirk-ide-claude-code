@@ -58,7 +58,7 @@ def ide_handle(m):
 ws = None
 ws_buf = b""
 
-def ws_send(obj, opcode=1, raw=None):
+def ws_send(obj, opcode=1, raw=None, sock=None):
     data = raw if raw is not None else json.dumps(obj).encode()
     mask = os.urandom(4)
     n = len(data)
@@ -66,7 +66,7 @@ def ws_send(obj, opcode=1, raw=None):
     if n < 126: head += bytes([0x80 | n])
     elif n < 65536: head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
     else: head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
-    ws.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+    (sock or ws).sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
 
 def ws_frames():
     global ws_buf
@@ -146,7 +146,7 @@ answers["diff/close_all"] = lambda p: 2
 fake = os.path.join(here, "tests", "fake_claude.py")
 init = ide_request("initialize", {"folder": "/work", "path": here, "ide_version": "0.1.0", "settings": {"command": "python3 " + fake},
                                   "environment": {"path": ["/venv-a/bin"], "vars": {"VIRTUAL_ENV": "/venv-a"}}})
-check(init is not None and sorted(init["result"]["commands"]) == ["claude.fix", "claude.mention", "claude.open"], "initialize: its commands")
+check(init is not None and sorted(init["result"]["commands"]) == ["claude.fix", "claude.mention", "claude.new_tab", "claude.open"], "initialize: its commands")
 locks = glob.glob(os.path.join(home, ".claude", "ide", "*.lock"))
 check(len(locks) == 1, "a lock file in ~/.claude/ide")
 lock = json.load(open(locks[0]))
@@ -174,6 +174,40 @@ cli_wait(lambda m: m.get("method") == "selection_changed")
 sel = cli_find(lambda m: m.get("method") == "selection_changed")
 check(sel and sel["params"]["filePath"] == "/work/a.qk" and sel["params"]["selection"]["start"] == {"line": 1, "character": 0}
       and sel["params"]["text"] == "two\n" and sel["params"]["selection"]["isEmpty"] is False, "the selection told once initialized")
+
+# A second CLI (another chat's, a terminal's) connected too: each answered on its own connection, the first kept.
+def ws2_read(sock, want_id, timeout=10):
+    import time
+    buf = b""; end = time.time() + timeout
+    sock.settimeout(0.2)
+    while time.time() < end:
+        try:
+            chunk = sock.recv(1 << 16)
+        except socket.timeout:
+            pump(lambda: False, 0.1)                               # (the extension's side handled meanwhile)
+            continue
+        if not chunk: return None
+        buf += chunk
+        while len(buf) >= 2:
+            n = buf[1] & 127; pos = 2
+            if n == 126: n = int.from_bytes(buf[2:4], "big"); pos = 4
+            if len(buf) < pos + n: break
+            data = buf[pos:pos + n]; buf = buf[pos + n:]
+            try:
+                m = json.loads(data)
+            except Exception:
+                continue
+            if m.get("id") == want_id: return m
+    return None
+ws2, key2, resp2 = connect(lock["authToken"])
+check(resp2.startswith("HTTP/1.1 101"), "a second CLI connected")
+ws_send({"jsonrpc": "2.0", "id": 77, "method": "ping"}, sock=ws2)
+check(ws2_read(ws2, 77) is not None, "... answered on its own connection")
+del cli_got[:]
+ws_send({"jsonrpc": "2.0", "id": 78, "method": "ping"})
+check(cli_wait(lambda m: m.get("id") == 78) and not any(m.get("id") == 77 for m in cli_got) and not any(m.get("closed") for m in cli_got),
+      "... the first still connected, answered on its own (not given the second's)")
+ws2.close()
 
 ws_send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 cli_wait(lambda m: m.get("id") == 2)
@@ -246,12 +280,16 @@ def find(n, key):
         if f: return f
     return None
 
+others = {}            # the other chats' views (Open in New Tab): id -> root
+
 def apply_views():
     "The view/set and view/patch seen so far applied (as the IDE does)."
     for meth, p in seen:
-        if meth == "view/set": view["root"] = p["root"]
-        elif meth == "view/patch" and view["root"]:
-            n = find(view["root"], p["key"])
+        vid = (p or {}).get("id", "claude.chat") if isinstance(p, dict) else "claude.chat"
+        if meth == "view/set" and vid != "claude.chat": others[vid] = p["root"]
+        elif meth == "view/set": view["root"] = p["root"]
+        elif meth == "view/patch" and (others.get(vid) if vid != "claude.chat" else view["root"]):
+            n = find(others[vid] if vid != "claude.chat" else view["root"], p["key"])
             if n is None: continue
             n.update(p.get("props", {}))
             if "children" in p: n["children"] = p["children"]
@@ -274,8 +312,8 @@ def texts(n):
         out += texts(c)
     return out
 
-def view_event(key, event, value=""):
-    ide_send({"jsonrpc": "2.0", "method": "view/event", "params": {"id": "claude.chat", "key": key, "event": event, "value": value}})
+def view_event(key, event, value="", vid="claude.chat"):
+    ide_send({"jsonrpc": "2.0", "method": "view/event", "params": {"id": vid, "key": key, "event": event, "value": value}})
 
 def wait_view(pred, timeout=30):
     def ok():
@@ -607,14 +645,24 @@ check(wait_until(lambda: "--model" in json.load(open(os.path.join(work, "argv.js
 argv = json.load(open(os.path.join(work, "argv.json")))
 check(argv[argv.index("--model") + 1] == "sonnet" and "--effort" not in argv, "... with the model picked (--model sonnet; Haiku's no effort dropped it)")
 
-# A newer client replaces this one.
-ws2, _, resp2 = connect(lock["authToken"])
-check(resp2.startswith("HTTP/1.1 101"), "a second client connects")
-cli_wait(lambda m: m.get("closed"), 10)
-check(cli_find(lambda m: m.get("closed")) is not None, "the first one is closed")
-ws.close(); ws = ws2; ws_buf = b""
-
-# Exit: the lock file gone, the process ended.
+# Open in New Tab: another chat, its own claude and view; what's sent there answered there, the first chat left as it is.
+first_texts = list(texts(view["root"]))
+ide_request("command/run", {"id": "claude.new_tab", "args": None})
+check(wait_until(lambda: "claude.chat.2" in others and find(others["claude.chat.2"], "prompt") is not None), "Open in New Tab: a second chat's view")
+view_event("prompt", "submit", "no edit: in the new tab", vid="claude.chat.2")
+check(wait_until(lambda: any(t == "You said: **no edit: in the new tab**" for t in texts(others["claude.chat.2"]))), "... answered in it (its own claude)")
+check(not any("in the new tab" in t for t in texts(view["root"])), "... the first chat untouched")
+# Insert At-Mention: the chat used last (the new tab's).
+del seen[:]
+ide_request("command/run", {"id": "claude.mention", "args": None})
+ok_m = pump(lambda: any(m == "view/patch" and isinstance(p, dict) and p.get("id") == "claude.chat.2" and p.get("key") == "prompt" for m, p in seen), 10)
+check(ok_m, "Insert At-Mention: into the chat used last")
+# Its tab closed: that chat ended; Open: the first again.
+view_event("", "closed", vid="claude.chat.2")
+del seen[:]
+ide_request("command/run", {"id": "claude.open", "args": None})
+ok_o = pump(lambda: any(m == "view/open" and isinstance(p, dict) and p.get("id") == "claude.chat" for m, p in seen), 10)
+check(ok_o, "the new tab closed: Open shows the first chat")
 ide_request("shutdown", None)
 ide_send({"jsonrpc": "2.0", "method": "exit"})
 try:

@@ -9,8 +9,6 @@ use extension
 from .chat use { Chat }
 from .chat_util use { context_label, short_count, _s }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 _SPIN := ["✻", "✳", "✢", "·", "✢", "✳"]
 

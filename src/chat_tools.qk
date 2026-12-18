@@ -10,8 +10,6 @@ from .chat use { Chat }
 from .chat_util use { tool_summary, result_summary, result_text, edit_counts, _s }
 from .chat_agents use { is_agent }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 _DIFF_SHOWN := 16        // an edit's diff lines shown with its row closed
 _DIFF_MOST := 400        // ... and opened
@@ -156,7 +154,7 @@ extend Chat {
     define _patch_tool(self, tool: Map) -> void {
         node := self.tool_node(tool)
         self._replace_node(String(tool["key"]), node)
-        self.ext.view_patch(_VIEW, String(tool["key"]), props={"dot": node["dot"]}, children=node["children"])
+        self.ext.view_patch(self.view, String(tool["key"]), props={"dot": node["dot"]}, children=node["children"])
     }
 
     // The transcript's copy of a node changed too (the view built again: as it is now).
@@ -280,7 +278,7 @@ extend Chat {
     define _patch_thinking(self, key: String) -> void {
         node := self.thinking_node(key)
         self._replace_node(key, node)
-        self.ext.view_patch(_VIEW, key, children=node["children"])
+        self.ext.view_patch(self.view, key, children=node["children"])
     }
 
     define thinking_node(self, key: String) -> Map {

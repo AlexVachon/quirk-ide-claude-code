@@ -15,6 +15,11 @@ your PATH.
 - **Claude Code: Open** (Ctrl+Escape, or the spark button on the tabs' row)
   opens the chat to the right of the current file, as VS Code does. Type
   in the box at the bottom: Enter sends, Shift+Enter starts a new line.
+- **Claude Code: Open in New Tab** opens another chat in a tab of its
+  own, with its own Claude Code, so you can have several conversations
+  going at once. Insert At-Mention and Fix with Claude go to the chat you
+  used last. Closing a new tab ends its conversation (it stays in the
+  past conversations).
 - Claude's answer streams in. Each tool it uses is a row: a grey dot
   while it runs, then green or red, with a `⎿` line saying what came of
   it. Click a row to see the details: a command and its output, or what

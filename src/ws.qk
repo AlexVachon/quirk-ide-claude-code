@@ -1,8 +1,9 @@
-// A WebSocket server (RFC 6455) on 127.0.0.1 for one client at a time —
-// Claude Code's CLI connecting to the IDE. Tasks (threads) accept and read;
-// what they get goes into `inbox` (text messages) and `events`
-// ("connected", "closed"), which the extension's loop drains. A newer
-// client replaces the one before (as VS Code's does).
+// A WebSocket server (RFC 6455) on 127.0.0.1 — Claude Code's CLIs
+// connecting to the IDE, each chat's (and a terminal's) at once, each with
+// its id. Tasks (threads) accept and read; what they get goes into `inbox`
+// ([id, text message]) and `events` ([what — "connected" / "closed", id]),
+// which the extension's loop drains; an answer goes back to the client
+// that asked (`send(text, to)`), a notification to all.
 //
 // Frames are read and built as Bytes (a String's length and indexing count
 // characters, not bytes); a socket's recv / send carry them as Strings
@@ -16,11 +17,12 @@ from net.socket use { Socket }
 struct WsServer {
     port: Int
     token: String            // the x-claude-code-ide-authorization header a client must send
-    inbox: List              // text messages received, oldest first
-    events: List             // "connected" / "closed", oldest first
+    inbox: List              // [client id, text message] received, oldest first
+    events: List             // ["connected" / "closed", client id], oldest first
     log: List                // lines for the extension's log
     _listener: Socket
-    _client: Socket          // the client now (null: none)
+    _clients: List           // [id, Socket] of those connected
+    _next_id: Int
     _running: Bool
 
     define __init(self, token: String) -> void {
@@ -30,7 +32,8 @@ struct WsServer {
         self.events = []
         self.log = []
         self._listener = null
-        self._client = null
+        self._clients = []
+        self._next_id = 0
         self._running = false
     }
 
@@ -58,50 +61,71 @@ struct WsServer {
 
     --- Whether a client is connected. ---
     define connected(self) -> Bool {
-        return self._client != null
+        return self._clients.length() > 0
     }
 
-    --- Send `text` to the client (false: none connected). ---
-    define send(self, text: String) -> Bool {
-        c := self._client
-        if c == null { return false }
-        if not _send_frame(c, 1, text.bytes()) {
-            self._dropped(c)
-            return false
+    --- How many are connected. ---
+    define count(self) -> Int {
+        return self._clients.length()
+    }
+
+    --- Send `text` to client `to` (-1: to every one). Whether one got it. ---
+    define send(self, text: String, to: Int = -1) -> Bool {
+        sent := false
+        for x in _copy(self._clients) {
+            entry: List = x
+            if to >= 0 and Int(entry[0]) != to { continue }
+            c: Socket = entry[1]
+            if _send_frame(c, 1, text.bytes()) {
+                sent = true
+            } else {
+                self._dropped(c)
+            }
         }
-        return true
+        return sent
     }
 
-    --- Stop listening, the client told goodbye. ---
+    --- Stop listening, every client told goodbye. ---
     define close(self) -> void {
         self._running = false
-        c := self._client
-        if c != null {
+        for x in _copy(self._clients) {
+            entry: List = x
+            c: Socket = entry[1]
             _send_close(c)
             c.close()
-            self._client = null
         }
+        self._clients = []
         if self._listener != null { self._listener.close() }
     }
 
-    // A connection that handshook: the client now (the one before closed).
-    define _took(self, c: Socket) -> void {
-        old := self._client
-        self._client = c
-        if old != null {
-            self.log.append("a newer Claude Code connected: the one before disconnected")
-            _send_close(old)
-            old.close()
-        }
-        self.events.append("connected")
+    // A connection that handshook: one more client, its id.
+    define _took(self, c: Socket) -> Int {
+        self._next_id = self._next_id + 1
+        id := self._next_id
+        self._clients.append([id, c])
+        self.events.append(["connected", id])
+        return id
     }
 
     define _dropped(self, c: Socket) -> void {
-        if self._client == c {
-            self._client = null
-            self.events.append("closed")
+        keep := []
+        for x in self._clients {
+            entry: List = x
+            if entry[1] == c {
+                self.events.append(["closed", Int(entry[0])])
+            } else {
+                keep.append(entry)
+            }
         }
+        self._clients = keep
     }
+}
+
+// A list's items in a new one (a task may change the list while it's gone through).
+define _copy(items: List) -> List {
+    out := []
+    for x in items { out.append(x) }
+    return out
 }
 
 // ----- the tasks -----
@@ -129,8 +153,8 @@ async define _serve(srv: WsServer, c: Socket) {
             c.close()
             return
         }
-        srv._took(c)
-        _read_frames(srv, c)
+        id := srv._took(c)
+        _read_frames(srv, c, id)
     } catch (e: Exception) {
         srv.log.append("connection: " + e.message)
     }
@@ -180,8 +204,8 @@ define accept_key(key: String) -> String {
     return base64.encode(hex.decode(crypto.sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
 }
 
-// Frames until the client closes: texts into the inbox, pings answered.
-define _read_frames(srv: WsServer, c: Socket) -> void {
+// Frames until the client closes: texts into the inbox (with its id), pings answered.
+define _read_frames(srv: WsServer, c: Socket, id: Int) -> void {
     buf := Bytes()           // what's come, not yet a whole frame
     parts := Bytes()         // a fragmented message's pieces so far
     while true {
@@ -200,7 +224,7 @@ define _read_frames(srv: WsServer, c: Socket) -> void {
         if opcode == 1 or opcode == 2 or opcode == 0 {
             parts.extend(payload)
             if fin {
-                srv.inbox.append(parts.decode())
+                srv.inbox.append([id, parts.decode()])
                 parts = Bytes()
             }
         } elif opcode == 8 {

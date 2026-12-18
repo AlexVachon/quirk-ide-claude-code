@@ -6,7 +6,9 @@
 // reject, reads the Problems. "Claude Code: Open" shows the chat beside
 // the current file (src/chat.qk: `claude -p` in stream-json, drawn by the
 // IDE as a view) — or, with the useTerminal setting, runs `claude` in a
-// terminal tab; either is told the port (CLAUDE_CODE_SSE_PORT).
+// terminal tab; either is told the port (CLAUDE_CODE_SSE_PORT). "Open in
+// New Tab": another chat, its own `claude` (each connected: ws.qk's
+// clients, each answered).
 use sys
 use fs
 use process
@@ -25,8 +27,11 @@ struct Claude {
     ws: WsServer
     lock: String             // the lock file written ("": none)
     selection: Map           // the last selection_changed's params (null: none yet)
-    chat: Chat               // the chat view (null: not opened yet)
+    chat: Chat               // the chat used last (Insert At-Mention's, Fix with Claude's; null: none opened yet)
+    chats: List              // every chat: the first (VIEW), then those opened in new tabs
+    _tabs: Int               // the new tabs made (their views: claude.chat.2, .3...)
     _logged: Int
+    _from: Int               // the client whose message is being handled (-1: none — a notification goes to all)
 
     define __init(self, ext: extension.Extension) -> void {
         self.ext = ext
@@ -34,7 +39,10 @@ struct Claude {
         self.lock = ""
         self.selection = null
         self.chat = null
+        self.chats = []
+        self._tabs = 1
         self._logged = 0
+        self._from = -1
     }
 
     --- The server up, the lock file written. ---
@@ -48,7 +56,10 @@ struct Claude {
 
     --- The server down, the lock file gone. ---
     define stop(self) -> void {
-        if self.chat != null { self.chat.stop() }
+        for x in self.chats {
+            c: Chat = x
+            c.stop()
+        }
         if self.lock != "" and fs.exists(self.lock) { fs.remove(self.lock) }
         self.lock = ""
         if self.ws != null { self.ws.close() }
@@ -74,19 +85,24 @@ struct Claude {
 
     // What the server's tasks got: handled (the extension's timer).
     define pump(self) -> void {
-        if self.chat != null { self.chat.pump() }
+        for x in self.chats {
+            c: Chat = x
+            c.pump()
+        }
         while self.ws.log.length() > 0 { self.ext.log(String(_take(self.ws.log))) }
         while self.ws.events.length() > 0 {
-            e := String(_take(self.ws.events))
-            if e == "connected" {
-                self.ext.log("Claude Code connected")
-                self.ext.message("Claude Code connected")
+            e: List = _take(self.ws.events)
+            if String(e[0]) == "connected" {
+                self.ext.log("Claude Code connected (" + String(self.ws.count()) + " now)")
+                if self.ws.count() == 1 { self.ext.message("Claude Code connected") }
             } else {
-                self.ext.log("Claude Code disconnected")
+                self.ext.log("Claude Code disconnected (" + String(self.ws.count()) + " left)")
             }
         }
         while self.ws.inbox.length() > 0 {
-            text := String(_take(self.ws.inbox))
+            got: List = _take(self.ws.inbox)
+            self._from = Int(got[0])
+            text := String(got[1])
             m: Any = null
             try {
                 m = json.parse(text)
@@ -96,6 +112,7 @@ struct Claude {
             }
             if type(m) == "Map" { self.handle(m) }
         }
+        self._from = -1
     }
 
     --- One MCP message from the CLI. ---
@@ -126,7 +143,7 @@ struct Claude {
                 self.reply(id, {"content": [{"type": "text", "text": "Error: " + e.message}], "isError": true})
             }
         } else {
-            self.send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found: " + method}})
+            self.send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found: " + method}}, to=self._from)
         }
     }
 
@@ -141,11 +158,12 @@ struct Claude {
             if title == "" { title = fs.basename(path) }
             current := old_path != "" ? ext.text(old_path) : null
             proposed := _arg(args, "new_file_contents")
+            asker := self._from                                     // (answered later: to the CLI that asked)
             ext.review(title, path, current != null ? current : "", proposed, fn(accepted, text) {
                 if accepted {
-                    self.reply(id, {"content": [{"type": "text", "text": "FILE_SAVED"}, {"type": "text", "text": text}]})
+                    self.reply(id, {"content": [{"type": "text", "text": "FILE_SAVED"}, {"type": "text", "text": text}]}, to=asker)
                 } else {
-                    self.reply(id, {"content": [{"type": "text", "text": "DIFF_REJECTED"}, {"type": "text", "text": title}]})
+                    self.reply(id, {"content": [{"type": "text", "text": "DIFF_REJECTED"}, {"type": "text", "text": title}]}, to=asker)
                 }
             })
         } elif name == "close_tab" {
@@ -193,12 +211,14 @@ struct Claude {
         }
     }
 
-    define reply(self, id: Any, result: Any) -> void {
-        self.send({"jsonrpc": "2.0", "id": id, "result": result})
+    --- An answer to request `id` — to the client that asked (`to`: the one being handled; an openDiff's, kept from then). ---
+    define reply(self, id: Any, result: Any, to: Int = -2) -> void {
+        self.send({"jsonrpc": "2.0", "id": id, "result": result}, to=to == -2 ? self._from : to)
     }
 
-    define send(self, message: Map) -> void {
-        self.ws.send(json.dumps(message))
+    --- `message` to client `to` (-1: every one — a notification). ---
+    define send(self, message: Map, to: Int = -1) -> void {
+        self.ws.send(json.dumps(message), to=to)
     }
 
     // The selection now (or the last one heard) to the CLI.
@@ -221,7 +241,10 @@ struct Claude {
         end: List = p["end"]
         self.selection = selection_params({"path": p["path"], "text": p["text"], "start": start, "end": end})
         self.tell_selection()
-        if self.chat != null { self.chat.saw(p) }
+        for x in self.chats {
+            c: Chat = x
+            c.saw(p)
+        }
     }
 
     --- Claude Code: Insert At-Mention — the file (and the lines selected) into the prompt. ---
@@ -260,20 +283,54 @@ struct Claude {
         self.open_chat()
     }
 
-    --- The chat opened (made first), with the command and environment as set now. ---
+    --- The chat (the one used last; the first, made, if none) opened, with the command and environment as set now. ---
     define open_chat(self) -> void {
-        command := self._command()
-        env := self._claude_env()
-        if self.chat == null {
-            self.chat = Chat(self.ext, command, env)
-            // (initialPermissionMode: the mode a new chat starts in — "auto": no card for what's safe)
-            if self.ext.settings.has("initialPermissionMode") {
-                self.chat.mode = known_mode(String(self.ext.settings["initialPermissionMode"]))
-            }
-        }
-        self.chat.command = command
-        self.chat.env = env
+        if self.chat == null { self.chat = self.chats.length() > 0 ? self.chats[0] : self._new_chat(VIEW) }
+        self.chat.command = self._command()
+        self.chat.env = self._claude_env()
         self.chat.open()
+    }
+
+    --- Claude Code: Open in New Tab — another chat beside the file, its own `claude` (the first if there's none yet). ---
+    define open_new_tab(self) -> void {
+        if self.chats.length() == 0 {
+            self.open_chat()
+            return
+        }
+        self._tabs = self._tabs + 1
+        self.chat = self._new_chat(VIEW + "." + String(self._tabs))
+        self.chat.open()
+    }
+
+    // A chat on view `view`, its events its own (one acted in: the chat used last; a new tab's closed: it ends, it goes).
+    define _new_chat(self, view: String) -> Chat {
+        c := Chat(self.ext, self._command(), self._claude_env(), view=view)
+        // (initialPermissionMode: the mode a new chat starts in — "auto": no card for what's safe)
+        if self.ext.settings.has("initialPermissionMode") {
+            c.mode = known_mode(String(self.ext.settings["initialPermissionMode"]))
+        }
+        self.chats.append(c)
+        self.ext.on_view(view, fn(e) {
+            c.event(e)
+            if c.opened {
+                self.chat = c
+            } elif view != VIEW {
+                self._drop(c)
+            }
+        })
+        return c
+    }
+
+    // A new tab's chat closed: its claude stopped, out of the list (the one used last: the first again).
+    define _drop(self, c: Chat) -> void {
+        c.stop()
+        keep := []
+        for x in self.chats {
+            o: Chat = x
+            if o != c { keep.append(o) }
+        }
+        self.chats = keep
+        if self.chat == c { self.chat = keep.length() > 0 ? keep[0] : null }
     }
 
     // `claude`, or the command setting's words.
@@ -302,7 +359,7 @@ struct Claude {
         text := fix_text(self.ext.folder, args as Map)
         self.open_chat()
         if self.chat.busy {
-            self.ext.view_patch(VIEW, "prompt", props={"text": text})
+            self.ext.view_patch(self.chat.view, "prompt", props={"text": text})
             self.ext.message("Claude is working — the fix is in its prompt")
             return
         }
@@ -316,7 +373,10 @@ struct Claude {
 
     --- Another environment chosen in the IDE: the chat's Claude Code started again with it (a terminal's: the next one). ---
     define environment_changed(self) -> void {
-        if self.chat != null { self.chat.use_env(self._claude_env()) }
+        for x in self.chats {
+            c: Chat = x
+            c.use_env(self._claude_env())
+        }
     }
 }
 
@@ -344,10 +404,10 @@ define main() -> void {
     ext.on_start = fn() { claude.start() }
     ext.on_stop = fn() { claude.stop() }
     ext.command("claude.open", fn(args) { claude.open() })
+    ext.command("claude.new_tab", fn(args) { claude.open_new_tab() })
     ext.command("claude.mention", fn(args) { claude.mention() })
     ext.command("claude.fix", fn(args) { claude.fix(args) })
     ext.on("editor/selection", fn(p) { claude.selected(p) })
-    ext.on_view(VIEW, fn(e) { if claude.chat != null { claude.chat.event(e) } })
     ext.on("environment/changed", fn(p) { claude.environment_changed() })
 ext.on("folder/changed", fn(p) {
         m: Map = p

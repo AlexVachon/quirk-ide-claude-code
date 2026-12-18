@@ -15,8 +15,6 @@ use encoding.json
 from .chat use { Chat }
 from .chat_util use { sessions_dir, session_title }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 // The popover's id, its width and the tallest its list is.
 _POPOVER := "history_popover"
@@ -141,7 +139,7 @@ extend Chat {
             {"kind": "input", "key": "history_search", "lines": 1, "changes": true, "text": self.history_query,
              "placeholder": "Search past conversations"},
             {"kind": "column", "key": "sessions", "spacing": 2, "children": self.history_rows(compact=true)}]}
-        return {"view": _VIEW, "id": _POPOVER, "key": "history", "width": _POP_W, "height": _POP_H, "root": root}
+        return {"view": self.view, "id": _POPOVER, "key": "history", "width": _POP_W, "height": _POP_H, "root": root}
     }
 
     // The rows again: the popover's, or the list in the chat.
@@ -149,13 +147,13 @@ extend Chat {
         if self._history_open {
             self.ext.request_later("view/popover", self._history_popover(), fn(r, e) { })
         } elif self.history_shown {
-            self.ext.view_patch(_VIEW, "sessions", children=self.history_rows())
+            self.ext.view_patch(self.view, "sessions", children=self.history_rows())
         }
     }
 
     define _close_history(self) -> void {
         self._history_open = false
-        self.ext.request_later("view/popover_close", {"view": _VIEW}, fn(r, e) { })
+        self.ext.request_later("view/popover_close", {"view": self.view}, fn(r, e) { })
     }
 
     --- The list's nodes for the search typed: a row per conversation (the current one outlined; `compact`: the popover's, flat rows). ---

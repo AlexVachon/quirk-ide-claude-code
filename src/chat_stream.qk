@@ -9,8 +9,6 @@ use extension
 from .chat use { Chat }
 from .chat_util use { _s }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 extend Chat {
     // ----- what Claude Code says -----
@@ -57,7 +55,7 @@ extend Chat {
     define _flush_stream(self) -> void {
         if not self._stream_dirty or self._stream_key == "" { return }
         self._stream_dirty = false
-        self.ext.view_patch(_VIEW, self._stream_key, props={"text": self._stream_text})
+        self.ext.view_patch(self.view, self._stream_key, props={"text": self._stream_text})
     }
 
     --- One line of its stream-json output. ---

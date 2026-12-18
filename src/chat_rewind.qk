@@ -11,8 +11,6 @@
 from .chat use { Chat }
 from .chat_util use { _s, choose }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 --- What a rewind would put back, said in a few words: "a.qk and 2 more · +4 −1". ---
 define rewind_summary(r: Map) -> String {
@@ -60,7 +58,7 @@ extend Chat {
             n: Map = self._messages[i]
             if _s(n, "key") == key {
                 self._messages[i] = node
-                if self.opened { self.ext.view_patch(_VIEW, key, children=node["children"]) }
+                if self.opened { self.ext.view_patch(self.view, key, children=node["children"]) }
                 return
             }
         }
@@ -114,7 +112,7 @@ extend Chat {
                 for p in (parts[1] as List) { if self.attached.count(String(p)) == 0 { self.attached.append(String(p)) } }
             }
             self._cut_at(key)
-            if self.opened { self.ext.view_patch(_VIEW, "prompt", props={"text": text}) }
+            if self.opened { self.ext.view_patch(self.view, "prompt", props={"text": text}) }
             self._set_toolbar()
             self._set_attachments()
         }
@@ -127,7 +125,7 @@ extend Chat {
         for c in choices { items.append({"text": String((c as List)[1]), "detail": String((c as List)[2])}) }
         uuid := self._uuids.has(key) ? String(self._uuids[key]) : ""
         if uuid == "" { return }
-        choose(self.ext, _VIEW, "rewind:" + key, "Rewind to before this message", items, fn(i: Int) {
+        choose(self.ext, self.view, "rewind:" + key, "Rewind to before this message", items, fn(i: Int) {
             if i < 0 or i >= choices.length() { return }
             what := String((choices[i] as List)[0])
             if what == "both" or what == "code" {
@@ -159,6 +157,6 @@ extend Chat {
             if self._uuids.has(k) { self._uuids.remove(k) }
             if self._user_parts.has(k) { self._user_parts.remove(k) }
         }
-        if self.opened { self.ext.view_patch(_VIEW, "messages", children=self._shown()) }
+        if self.opened { self.ext.view_patch(self.view, "messages", children=self._shown()) }
     }
 }

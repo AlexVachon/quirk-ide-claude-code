@@ -6,11 +6,14 @@ Quirk IDE or a library rather than here.
 
 ## Left to do
 
-- [ ] **Several conversations at once**: each chat in a tab of its own
-      (Claude Code: Open in New Tab), each its own `claude`
+Nothing left from VS Code's list right now.
 
 ## Done
 
+- [x] Several conversations at once: Claude Code: Open in New Tab, each
+      chat its own view (`claude.chat.2`...) and `claude`; the WebSocket
+      server takes several CLIs, each answered on its own connection
+      (0.16.0)
 - [x] Rewind: a button on each message sent (`--replay-user-messages`
       uuids); the code (`rewind_files`, dry run first; file checkpoints
       on), the conversation (`rewind_conversation`), or both (0.11.0)

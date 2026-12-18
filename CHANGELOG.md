@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0
+
+- **Several conversations at once**: Claude Code: Open in New Tab (in
+  the command palette) opens another chat in a tab of its own, with its
+  own Claude Code. Insert At-Mention and Fix with Claude go to the chat
+  used last. Closing one of these tabs ends its conversation; you can
+  pick it up again from the past conversations.
+- Several Claude Code CLIs can be connected to the IDE at once (each
+  chat's, and one started in a terminal): each gets its own answers.
+  Before, a new one disconnected the one before.
+
 ## 0.15.0
 
 - **Past conversations in a popover, as VS Code's**: the clock in the

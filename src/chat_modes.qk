@@ -11,8 +11,6 @@ from .chat use { Chat }
 from .chat_util use { tool_summary, _s }
 from .chat_tools use { edit_diff }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 // (auto: Claude Code's classifier decides each tool call — the safe ones run,
 // the risky ones still ask.)
@@ -189,7 +187,7 @@ extend Chat {
                                                                    "response": {"behavior": "deny", "message": why, "interrupt": message == ""}}})
             said = "Denied "
         }
-        self.ext.view_patch(_VIEW, String(ask["key"]), props={"border": "border"},
+        self.ext.view_patch(self.view, String(ask["key"]), props={"border": "border"},
                             children=[{"kind": "text", "spans": [{"text": said, "color": choice >= 0 ? "success" : "error"},
                                                                  {"text": name, "weight": "semibold"},
                                                                  {"text": "  " + tool_summary(name, input), "color": "muted"}]}])

@@ -10,8 +10,6 @@ from .chat use { Chat }
 from .chat_util use { _s, choose }
 from .chat_header use { model_label }
 
-// The chat's view (chat.qk's VIEW).
-_VIEW := "claude.chat"
 
 --- "high" as the button says it: "High effort". ---
 define effort_label(level: String) -> String {
@@ -126,7 +124,7 @@ extend Chat {
     define open_models(self) -> void {
         if self.models.length() == 0 { return }
         self._models_open = true
-        self.ext.request_later("view/popover", {"view": _VIEW, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(result, error) {
+        self.ext.request_later("view/popover", {"view": self.view, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(result, error) {
             if error != null or result != true {
                 self._models_open = false
                 self.pick_model()
@@ -137,14 +135,14 @@ extend Chat {
     --- The popover drawn again if it's open (the model, the effort, Ultracode changed). ---
     define refresh_models(self) -> void {
         if not self._models_open or not self.opened { return }
-        self.ext.request_later("view/popover", {"view": _VIEW, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(r, e) { })
+        self.ext.request_later("view/popover", {"view": self.view, "id": "models_popover", "key": "prompt", "root": self.models_root()}, fn(r, e) { })
     }
 
     --- A model picked in the popover: switched to, the popover closed. ---
     define picked_in_models(self, value: String) -> void {
         self.set_model(value)
         self._models_open = false
-        self.ext.request_later("view/popover_close", {"view": _VIEW}, fn(r, e) { })
+        self.ext.request_later("view/popover_close", {"view": self.view}, fn(r, e) { })
     }
 
     --- The popover's effort slider moved to stop `i`. ---
@@ -186,7 +184,7 @@ extend Chat {
                           "checked": now != null and _s(m, "value") == _s(now, "value")})
         }
         models := self.models
-        choose(self.ext, _VIEW, "pick_model", "Switch model", items, fn(i: Int) {
+        choose(self.ext, self.view, "pick_model", "Switch model", items, fn(i: Int) {
             if i < 0 or i >= models.length() { return }
             m: Map = models[i]
             self.set_model(_s(m, "value"))
@@ -230,7 +228,7 @@ extend Chat {
         if levels.length() == 0 { return }
         items := []
         for l in levels { items.append({"text": effort_label(String(l)), "checked": String(l) == self.effort}) }
-        choose(self.ext, _VIEW, "pick_effort", "Effort", items, fn(i: Int) {
+        choose(self.ext, self.view, "pick_effort", "Effort", items, fn(i: Int) {
             if i < 0 or i >= levels.length() { return }
             self.set_effort(String(levels[i]))
         })
